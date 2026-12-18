@@ -56,6 +56,9 @@ export function createInitialState() {
     stage4Submission: null,
     stage5: createInitialStage5(),
     finalSubmission: null,
+    reflection: { answers: {}, savedAt: null },
+    eval: createInitialEval(),
+    evalSubmission: null,
     events: []
   };
 }
@@ -68,13 +71,41 @@ export function isStage4Locked(state) {
   return Boolean(state && state.stage4Submission && state.stage4Submission.locked);
 }
 
+// 페이지별 차시 (차시 잠금에 사용)
+export const PAGE_STAGE = {
+  '#/p/0': 0, '#/p/1': 1, '#/p/2': 2,
+  '#/p/3': 3, '#/p/4': 3, '#/p/5': 3, '#/p/6': 3, '#/p/7': 3, '#/p/8': 3,
+  '#/p/9': 4, '#/p/10': 4, '#/p/11': 4, '#/p/12': 4, '#/p/13': 4,
+  '#/p/14': 5, '#/p/15': 5, '#/p/16': 5, '#/p/17': 5,
+  '#/p/18': 6,
+  '#/e/0': 7, '#/e/1': 7, '#/e/2': 7, '#/e/3': 7, '#/e/4': 7
+};
+
+export const TEACHER_LOCK_REASON = '선생님이 아직 열지 않은 단계예요';
+
 /**
  * 현재 상태에서 특정 해시 경로 접근이 가능한지 검사한다.
  * @param {object} state
  * @param {string} hash
- * @returns {{ allowed: boolean, reason?: string, redirectTo?: string }}
+ * @param {object|null} settings 학생용 서버 설정 (없으면 서버 없이 연습 중이라 모두 열림)
+ * @returns {{ allowed: boolean, reason?: string, redirectTo?: string, teacherLock?: boolean }}
  */
-export function canAccessStudentRoute(state, hash) {
+export function canAccessStudentRoute(state, hash, settings = null) {
+  const stage = PAGE_STAGE[hash];
+  if (settings && stage !== undefined && stage > 0) {
+    if (stage === 7) {
+      if (!settings.eval_open) {
+        return { allowed: false, teacherLock: true, reason: `${TEACHER_LOCK_REASON}. 평가는 선생님이 평가 모드를 열면 시작할 수 있어요.` };
+      }
+    } else if (stage === 6) {
+      if (!settings.reflection_open) {
+        return { allowed: false, teacherLock: true, reason: `${TEACHER_LOCK_REASON}. 성찰은 선생님이 열어 줄 때 할 수 있어요.` };
+      }
+    } else if (stage > Number(settings.open_stage || 0)) {
+      return { allowed: false, teacherLock: true, reason: `${TEACHER_LOCK_REASON}. (${stage}차시)` };
+    }
+  }
+
   const stage5Hashes = new Set(['#/p/14', '#/p/15', '#/p/16', '#/p/17']);
   if (stage5Hashes.has(hash) && !isStage4Locked(state)) {
     return {
@@ -434,4 +465,130 @@ export function submitFinal(state, indicatorNames = {}, submittedAt = new Date()
     payload: deepClone({ final: state.stage5.final, comparisons, aiResult: state.stage5.aiResult, submittedAt })
   };
   return { ok: true, submission: state.finalSubmission };
+}
+
+
+// ---------- 7차시 평가 모드 (실험은 딱 1회) ----------
+
+export function createInitialEval() {
+  return {
+    started: false,
+    sampleVolumeMl: null,
+    titrantConc: null,
+    titrantReason: '',
+    indicator: null,
+    indicatorReason: '',
+    points: [],
+    endpointVolume: null,
+    startedAt: null,
+    endedAt: null,
+    selectedSeqs: [],
+    eqPoint: null,
+    halfEqPoint: null,
+    interpretation: {
+      acidStrength: null,
+      acidStrengthReason: '',
+      concentrationM: '',
+      concentrationProcess: '',
+      recommendedIndicator: null,
+      recommendedIndicatorReason: ''
+    }
+  };
+}
+
+export function isEvalRunEnded(state) {
+  return Boolean(state?.eval?.endedAt);
+}
+
+export function isEvalSubmitted(state) {
+  return Boolean(state?.evalSubmission?.locked);
+}
+
+/** E1: 실험을 시작한 뒤에는 시약을 바꿀 수 없다. */
+export function canChangeEvalReagents(state) {
+  return Boolean(state?.eval?.started) && (state.eval.points || []).length === 0 && !isEvalRunEnded(state);
+}
+
+export function validateEvalSetup(state) {
+  const ev = state?.eval || {};
+  if (!ev.titrantConc || !String(ev.titrantReason || '').trim()) {
+    return { valid: false, reason: '표준 용액 농도와 고른 이유를 적어 주세요.' };
+  }
+  if (!ev.indicator || !String(ev.indicatorReason || '').trim()) {
+    return { valid: false, reason: '지시약과 고른 이유를 적어 주세요.' };
+  }
+  return { valid: true, reason: '' };
+}
+
+/** E2: 끝낸 실험에는 더 넣을 수 없다 (다시 하기 없음). */
+export function canAddEvalTitrant(state) {
+  return Boolean(state?.eval?.started) && !isEvalRunEnded(state);
+}
+
+export function endEvalRun(state, endedAt = new Date().toISOString()) {
+  if (isEvalRunEnded(state)) {
+    return { ok: false, error: '평가 실험은 한 번만 할 수 있어요. 이미 끝냈어요.' };
+  }
+  if (state.eval.endpointVolume === null || state.eval.endpointVolume === undefined) {
+    return { ok: false, error: '[종말점 표시]를 먼저 눌러 주세요.' };
+  }
+  state.eval.endedAt = endedAt;
+  return { ok: true };
+}
+
+export function validateEvalAnalysis(state) {
+  const ev = state?.eval || {};
+  if ((ev.selectedSeqs || []).length < 5) {
+    return { valid: false, reason: '그래프에 쓸 점을 5개 이상 골라 주세요.' };
+  }
+  if (!ev.eqPoint || !ev.halfEqPoint) {
+    return { valid: false, reason: '그래프에 중화점과 반당량점을 표시해 주세요.' };
+  }
+  return { valid: true, reason: '' };
+}
+
+export function validateEvalInterpretation(state) {
+  const it = state?.eval?.interpretation || {};
+  if (!it.acidStrength || !String(it.acidStrengthReason || '').trim()) {
+    return { valid: false, reason: '산의 세기와 근거를 적어 주세요.' };
+  }
+  const c = parseStrictNumber(it.concentrationM);
+  if (!c.valid || c.value <= 0 || !String(it.concentrationProcess || '').trim()) {
+    return { valid: false, reason: '농도 값(M)과 계산 과정을 적어 주세요.' };
+  }
+  if (!it.recommendedIndicator || !String(it.recommendedIndicatorReason || '').trim()) {
+    return { valid: false, reason: '적절한 지시약과 근거를 적어 주세요.' };
+  }
+  return { valid: true, reason: '' };
+}
+
+export function submitEval(state, submittedAt = new Date().toISOString()) {
+  if (isEvalSubmitted(state)) {
+    return { ok: false, error: '이미 제출한 평가는 다시 제출하거나 수정할 수 없어요.' };
+  }
+  if (!isEvalRunEnded(state)) {
+    return { ok: false, error: '평가 실험(E2)을 먼저 끝내 주세요.' };
+  }
+  for (const check of [validateEvalSetup(state), validateEvalAnalysis(state), validateEvalInterpretation(state)]) {
+    if (!check.valid) {
+      return { ok: false, error: check.reason };
+    }
+  }
+  const ev = state.eval;
+  state.evalSubmission = {
+    kind: 'eval',
+    locked: true,
+    submittedAt,
+    payload: deepClone({
+      titrantConc: ev.titrantConc,
+      indicator: ev.indicator,
+      endpointVolume: ev.endpointVolume,
+      selectedSeqs: ev.selectedSeqs,
+      eqPoint: ev.eqPoint,
+      halfEqPoint: ev.halfEqPoint,
+      interpretation: ev.interpretation,
+      submittedAt
+    })
+  };
+  return { ok: true, submission: state.evalSubmission };
 }

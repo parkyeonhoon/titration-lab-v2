@@ -366,3 +366,105 @@ test('17번 최종 제출 때 비교 활동(수용·거부)이 함께 저장된�
   assert.equal(rows.length, 1);
   assert.equal(rows[0].decision, 'accept');
 });
+
+// ---------- 7차시 평가 모드 ----------
+
+test('평가는 교사가 열어야 시작되고, 학생 응답에는 배정된 시료 정답이 없다', async () => {
+  const env = makeEnv();
+  const id = await register(env);
+  const closed = await call(env, 'POST', '/api/eval/start', { student_id: id });
+  assert.equal(closed.status, 403);
+
+  await call(env, 'PUT', '/api/teacher/settings', { eval_open: true });
+  const r = await call(env, 'POST', '/api/eval/start', { student_id: id });
+  assert.equal(r.status, 200);
+  const curve = await call(env, 'GET', `/api/eval/curve?student_id=${id}&titrant=0.1`);
+  assert.equal(curve.status, 200);
+  const raw = JSON.stringify([r.data, curve.data]).toLowerCase();
+  for (const word of ['acetic', 'formic', 'hcl', '"conc"', 'acid']) {
+    assert.ok(!raw.includes(word), `${word}가 학생 응답에 있으면 안 됨`);
+  }
+  const again = await call(env, 'POST', '/api/eval/start', { student_id: id });
+  assert.equal(again.status, 200);
+  const n = env.DB.raw.prepare('SELECT COUNT(*) AS n FROM eval_assignments').get();
+  assert.equal(n.n, 1, '다시 시작해도 시료는 한 번만 배정');
+});
+
+test('평가 실험은 딱 1회: 끝낸 뒤에는 기록을 바꿀 수 없다', async () => {
+  const env = makeEnv();
+  await call(env, 'PUT', '/api/teacher/settings', { eval_open: true });
+  const id = await register(env);
+  await call(env, 'POST', '/api/eval/start', { student_id: id });
+
+  const early = await call(env, 'POST', '/api/student/submit', { student_id: id, kind: 'eval', payload: { a: 1 } });
+  assert.equal(early.status, 409, '실험을 끝내기 전에는 평가 제출 불가');
+
+  const run = {
+    mode: 'eval', round: 1, titrantConc: 0.1, indicator: 'phenolphthalein',
+    points: [{ seq: 0, volumeMl: 0, ph: 2.9 }, { seq: 1, volumeMl: 1, ph: 3.5 }],
+    endpointVolume: 20.1, endedAt: '2026-12-18T10:00:00Z'
+  };
+  await call(env, 'POST', '/api/student/sync', { student_id: id, runs: [run], events: [] });
+  // 끝난 뒤 다시 실험한 것처럼 보내도 바뀌지 않는다.
+  await call(env, 'POST', '/api/student/sync', {
+    student_id: id,
+    runs: [{ ...run, endpointVolume: 30, points: [{ seq: 0, volumeMl: 0, ph: 1 }], endedAt: '2026-12-18T11:00:00Z' }],
+    events: []
+  });
+  const saved = env.DB.raw.prepare("SELECT * FROM runs WHERE mode = 'eval'").all();
+  assert.equal(saved.length, 1);
+  assert.equal(saved[0].endpoint_volume, 20.1);
+  const pts = env.DB.raw.prepare('SELECT COUNT(*) AS n FROM run_points WHERE run_id = ?').get(saved[0].id);
+  assert.equal(pts.n, 2);
+
+  const otherTitrant = await call(env, 'GET', `/api/eval/curve?student_id=${id}&titrant=0.2`);
+  assert.equal(otherTitrant.status, 409, '처음 고른 표준 용액만 사용');
+
+  const sub = await call(env, 'POST', '/api/student/submit', { student_id: id, kind: 'eval', payload: { a: 1 } });
+  assert.equal(sub.status, 200);
+  const sub2 = await call(env, 'POST', '/api/student/submit', { student_id: id, kind: 'eval', payload: { a: 2 } });
+  assert.equal(sub2.status, 409);
+});
+
+test('교사 평가 관리 화면에는 정답이 있고, 점수를 저장할 수 있다', async () => {
+  const env = makeEnv();
+  await call(env, 'PUT', '/api/teacher/settings', { eval_open: true });
+  const id = await register(env);
+  await call(env, 'POST', '/api/eval/start', { student_id: id });
+  const ev = await call(env, 'GET', '/api/teacher/eval');
+  assert.equal(ev.status, 200);
+  assert.ok(['hcl', 'formic', 'acetic'].includes(ev.data.rows[0].acid));
+  assert.ok(ev.data.rows[0].conc >= 0.05 && ev.data.rows[0].conc <= 0.2);
+
+  const score = await call(env, 'PUT', '/api/teacher/eval-score', {
+    student_id: id, scores: { design: 3, data: 2, bad_key_X: 9 }, comment: '좋아요'
+  });
+  assert.equal(score.status, 200);
+  assert.deepEqual(score.data.scores, { design: 3, data: 2 });
+});
+
+test('시연 데이터 넣기: 학생 3명의 실험·제출·비교 기록이 생기고, 다시 눌러도 중복되지 않는다', async () => {
+  const env = makeEnv();
+  const r = await call(env, 'POST', '/api/teacher/demo', {});
+  assert.equal(r.status, 200);
+  assert.deepEqual(r.data.created, ['1-1', '1-2', '2-1']);
+  await call(env, 'POST', '/api/teacher/demo', {});
+  const count = (sql) => env.DB.raw.prepare(sql).get().n;
+  assert.equal(count('SELECT COUNT(*) AS n FROM students'), 3);
+  assert.equal(count("SELECT COUNT(*) AS n FROM runs WHERE mode = 'practice'"), 9);
+  assert.equal(count("SELECT COUNT(*) AS n FROM submissions WHERE kind = 'interpretation'"), 3);
+  assert.equal(count("SELECT COUNT(*) AS n FROM submissions WHERE kind = 'final'"), 2);
+  assert.equal(count('SELECT COUNT(*) AS n FROM comparisons'), 8);
+
+  const overview = await call(env, 'GET', '/api/teacher/overview');
+  assert.equal(overview.data.students.length, 3);
+  const detail = await call(env, 'GET', `/api/teacher/student?id=${overview.data.students[0].id}`);
+  assert.equal(detail.status, 200);
+  assert.equal(detail.data.runs.filter((x) => x.mode === 'practice').length, 3);
+  assert.ok(detail.data.runs[0].points.length > 10);
+  assert.ok(detail.data.submissions.interpretation);
+  assert.ok(detail.data.submissions.final);
+
+  const exp = await call(env, 'GET', '/api/teacher/export');
+  assert.equal(exp.data.students.length, 3);
+});

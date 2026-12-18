@@ -173,9 +173,11 @@ export function renderTitrationGraph({
         'stroke-dasharray': '4 3'
       }));
       if (!item.muted) {
+        // 여러 회차를 겹쳐 그릴 때 종말점 글자가 겹치지 않게 한 줄씩 내린다.
+        const labelRow = series.filter((s, j) => j < series.indexOf(item) && !s.muted && typeof s.endpointVolume === 'number').length;
         svg.appendChild(svgEl('text', {
           x: Math.min(ex + 6, width - pad.right - 68),
-          y: pad.top + 16,
+          y: pad.top + 16 + labelRow * 16,
           fill: '#dc2626',
           class: 'svg-endpoint-tag'
         }, `종말점 ${item.endpointVolume.toFixed(2)} mL`));

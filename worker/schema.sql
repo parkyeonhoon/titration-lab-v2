@@ -96,3 +96,15 @@ CREATE TABLE IF NOT EXISTS comparisons (
   reason TEXT,
   ts TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
 );
+
+-- 7차시 평가: 학생별 무작위 시료(정답)와 채점 점수. 정답은 교사 화면 API에서만 내려준다.
+CREATE TABLE IF NOT EXISTS eval_assignments (
+  student_id INTEGER PRIMARY KEY,
+  acid TEXT NOT NULL,
+  conc REAL NOT NULL,
+  sample_volume_ml REAL NOT NULL,
+  assigned_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+  scores_json TEXT,
+  comment TEXT,
+  scored_at TEXT
+);

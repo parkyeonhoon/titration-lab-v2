@@ -51,10 +51,19 @@ export const api = {
   aiChat: (payload) => request('POST', '/api/ai/chat', payload),
   aiCompare: (studentId) => request('POST', '/api/ai/compare', { student_id: studentId }),
   aiResult: (studentId) => request('GET', `/api/student/ai-result?student_id=${studentId}`),
+  evalStart: (studentId) => request('POST', '/api/eval/start', { student_id: studentId }),
+  evalCurve: (studentId, titrant) =>
+    request('GET', `/api/eval/curve?student_id=${studentId}&titrant=${encodeURIComponent(titrant)}`),
 
   teacherSettings: () => request('GET', '/api/teacher/settings'),
   updateTeacherSettings: (patch) => request('PUT', '/api/teacher/settings', patch),
   teacherOverview: () => request('GET', '/api/teacher/overview'),
+  teacherStudent: (id) => request('GET', `/api/teacher/student?id=${id}`),
+  teacherEval: () => request('GET', '/api/teacher/eval'),
+  saveEvalScore: (studentId, scores, comment) =>
+    request('PUT', '/api/teacher/eval-score', { student_id: studentId, scores, comment }),
+  teacherExport: () => request('GET', '/api/teacher/export'),
+  seedDemo: () => request('POST', '/api/teacher/demo', {}),
   resetAll: () => request('POST', '/api/teacher/reset', { confirm: '모든 기록 지우기' })
 };
 
@@ -93,6 +102,26 @@ export function scheduleSync(delayMs = 1200) {
 }
 
 function buildRuns(state) {
+  const runs = buildPracticeRuns(state);
+  const ev = state.eval;
+  if (ev && ev.started && ev.titrantConc) {
+    runs.push({
+      mode: 'eval',
+      round: 1,
+      titrantConc: ev.titrantConc,
+      indicator: ev.indicator,
+      titrantReason: ev.titrantReason,
+      indicatorReason: ev.indicatorReason,
+      endpointVolume: ev.endpointVolume,
+      startedAt: ev.startedAt,
+      endedAt: ev.endedAt,
+      points: ev.points
+    });
+  }
+  return runs;
+}
+
+function buildPracticeRuns(state) {
   return (state.rounds || [])
     .filter(Boolean)
     .map((r) => ({
@@ -136,6 +165,10 @@ async function runSync({ keepalive = false } = {}) {
     const fin = src.state.finalSubmission;
     if (fin && fin.locked && !src.confirmedKinds.includes('final')) {
       pending.push({ kind: 'final', payload: fin.payload, confidence: fin.payload?.confidence || null });
+    }
+    const evs = src.state.evalSubmission;
+    if (evs && evs.locked && !src.confirmedKinds.includes('eval')) {
+      pending.push({ kind: 'eval', payload: evs.payload, confidence: null });
     }
     for (const sub of pending) {
       try {

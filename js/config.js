@@ -15,6 +15,9 @@ export const CONFIG = {
     errorMode: false
   },
 
+  // 1번 이론 학습 영상 주소 (유튜브 '퍼가기' 주소 등). 비워 두면 영상 칸을 보여 주지 않는다.
+  theoryVideoUrl: '',
+
   sampleLabel: '미지 산 A',
   teamMax: 8,
   studentMax: 6,

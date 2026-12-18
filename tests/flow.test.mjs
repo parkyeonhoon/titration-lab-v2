@@ -249,3 +249,59 @@ test('17번은 모든 비교·결정·최종 해석을 마쳐야 제출되고, 1
   assert.equal(JSON.stringify(state.stage4Submission), original);
   assert.equal(submitFinal(state).ok, false, '두 번 제출할 수 없음');
 });
+
+// ---------- 차시 잠금과 평가 1회 제한 ----------
+import {
+  createInitialEval,
+  canAddEvalTitrant,
+  endEvalRun,
+  canChangeEvalReagents,
+  submitEval
+} from '../js/flow.js';
+
+test('차시 잠금: 교사가 연 차시까지만 들어갈 수 있다', () => {
+  const state = createInitialState();
+  const settings = { open_stage: 3, reflection_open: false, eval_open: false };
+  assert.equal(canAccessStudentRoute(state, '#/p/6', settings).allowed, true);
+  const blocked = canAccessStudentRoute(state, '#/p/9', settings);
+  assert.equal(blocked.allowed, false);
+  assert.match(blocked.reason, /선생님이 아직 열지 않은 단계예요/);
+  assert.equal(canAccessStudentRoute(state, '#/p/18', { ...settings, open_stage: 7 }).allowed, false, '성찰은 따로 열어야 함');
+  assert.equal(canAccessStudentRoute(state, '#/e/0', { ...settings, open_stage: 7 }).allowed, false, '평가는 따로 열어야 함');
+  assert.equal(canAccessStudentRoute(state, '#/e/0', { ...settings, eval_open: true }).allowed, true);
+  assert.equal(canAccessStudentRoute(state, '#/p/9', null).allowed, true, '서버 없이 연습할 때는 모두 열림');
+});
+
+test('평가 실험은 딱 1회: 끝낸 뒤에는 더 넣을 수도, 다시 끝낼 수도 없다', () => {
+  const state = createInitialState();
+  state.eval = createInitialEval();
+  state.eval.started = true;
+  state.eval.titrantConc = 0.1;
+  state.eval.points = [{ seq: 0, volumeMl: 0, ph: 2.9 }];
+  assert.equal(canAddEvalTitrant(state), true);
+  assert.equal(endEvalRun(state).ok, false, '종말점 없이 끝낼 수 없음');
+  state.eval.points.push({ seq: 1, volumeMl: 1, ph: 3.2 });
+  assert.equal(canChangeEvalReagents(state), false, '실험을 시작하면 시약 변경 불가');
+  state.eval.endpointVolume = 20.0;
+  assert.equal(endEvalRun(state).ok, true);
+  assert.equal(canAddEvalTitrant(state), false);
+  assert.equal(endEvalRun(state).ok, false);
+});
+
+test('평가 제출은 한 번만 되고 이후에는 잠긴다', () => {
+  const state = createInitialState();
+  state.eval = createInitialEval();
+  Object.assign(state.eval, {
+    started: true, titrantConc: 0.1, titrantReason: 'a', indicator: 'btb', indicatorReason: 'b',
+    points: [0, 1, 2, 3, 4, 5].map((v, i) => ({ seq: i, volumeMl: v, ph: 3 + v })),
+    endpointVolume: 5, endedAt: '2026-12-18T00:00:00Z', selectedSeqs: [0, 1, 2, 3, 4],
+    eqPoint: { volumeMl: 5, ph: 8 }, halfEqPoint: { volumeMl: 2.5, ph: 4.7 }
+  });
+  assert.equal(submitEval(state).ok, false, '해석이 비어 있으면 제출 불가');
+  Object.assign(state.eval.interpretation, {
+    acidStrength: 'weak', acidStrengthReason: 'r', concentrationM: '0.1', concentrationProcess: 'p',
+    recommendedIndicator: 'phenolphthalein', recommendedIndicatorReason: 'q'
+  });
+  assert.equal(submitEval(state).ok, true);
+  assert.equal(submitEval(state).ok, false);
+});

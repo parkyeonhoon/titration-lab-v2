@@ -32,7 +32,7 @@ import * as t5 from './pages/t5.js';
 import * as t6 from './pages/t6.js';
 
 import { canAccessStudentRoute } from './flow.js';
-import { loadState, getIdentity, refreshSettings } from './state.js';
+import { loadState, getIdentity, refreshSettings, getCachedSettings } from './state.js';
 import { apiEnabled, getSyncStatus } from './api.js';
 import { mountAiAssistant } from './chat.js';
 
@@ -133,6 +133,35 @@ const TEACHER_ROUTES = [
 
 const appEl = document.getElementById('app');
 let renderToken = 0;
+let lastAccessKey = '';
+let leaveHandlers = []; // 화면을 떠날 때 정리할 일 (예: 현황판 자동 새로 고침 멈추기)
+
+/** 지금 페이지의 접근 가능 여부와 AI 사용 여부를 한 줄로 요약 (교사 설정이 바뀌었는지 비교용) */
+function accessKey(hash) {
+  const settings = apiEnabled() ? getCachedSettings() : null;
+  const access = canAccessStudentRoute(loadState(), hash, settings);
+  return `${hash}|${access.allowed}|${settings ? settings.ai_enabled : ''}`;
+}
+
+// 학생 화면에서는 20초마다 교사 설정(차시 열기, AI 켜기·끄기)을 확인하고, 바뀌면 다시 그린다.
+if (apiEnabled()) {
+  setInterval(() => {
+    const hash = getCurrentHash();
+    if (!hash.startsWith('#/p/') && !hash.startsWith('#/e/')) {
+      return;
+    }
+    if (document.querySelector('textarea:focus, input:focus')) {
+      return; // 글을 쓰는 중에는 방해하지 않는다.
+    }
+    refreshSettings()
+      .then(() => {
+        if (getCurrentHash() === hash && accessKey(hash) !== lastAccessKey) {
+          renderRoute();
+        }
+      })
+      .catch(() => {});
+  }, 20000);
+}
 
 function navigate(hash) {
   if (window.location.hash === hash) {
@@ -324,7 +353,10 @@ function renderStudentPage(index) {
   main.className = 'page-main';
 
   const needsIdentity = entry.hash !== '#/p/0' && !getIdentity();
-  const access = needsIdentity ? { allowed: true } : canAccessStudentRoute(loadState(), entry.hash);
+  const access = needsIdentity
+    ? { allowed: true }
+    : canAccessStudentRoute(loadState(), entry.hash, apiEnabled() ? getCachedSettings() : null);
+  lastAccessKey = accessKey(entry.hash);
   if (needsIdentity) {
     main.appendChild(
       renderMessageCard(
@@ -356,8 +388,17 @@ function renderStudentPage(index) {
     goBtn.type = 'button';
     goBtn.className = 'btn btn-primary';
     goBtn.style.marginTop = '18px';
-    goBtn.textContent = '13번 제출 페이지로 이동';
-    goBtn.addEventListener('click', () => navigate(access.redirectTo || '#/p/13'));
+    if (access.teacherLock) {
+      title.textContent = '선생님이 아직 열지 않은 단계예요';
+      desc.textContent = access.reason.replace('선생님이 아직 열지 않은 단계예요. ', '').replace(/^\((\d)차시\)$/, '$1차시는 선생님이 열어 주면 들어갈 수 있어요.');
+      goBtn.textContent = '다시 확인하기';
+      goBtn.addEventListener('click', () => {
+        refreshSettings().catch(() => {}).finally(() => renderRoute());
+      });
+    } else {
+      goBtn.textContent = '13번 제출 페이지로 이동';
+      goBtn.addEventListener('click', () => navigate(access.redirectTo || '#/p/13'));
+    }
 
     blockedCard.append(kicker, title, desc, goBtn);
     main.appendChild(blockedCard);
@@ -456,7 +497,8 @@ function renderTeacherPage(route) {
 
   const main = document.createElement('main');
   main.className = 'page-main';
-  main.appendChild(route.module.render());
+  const params = new URLSearchParams(getCurrentHash().split('?')[1] || '');
+  main.appendChild(route.module.render({ navigate, params, onLeave: (fn) => { leaveHandlers.push(fn); } }));
 
   appEl.replaceChildren(topBar, main);
 }
@@ -490,6 +532,14 @@ function renderNotFound() {
 
 function renderRoute() {
   renderToken += 1;
+  for (const fn of leaveHandlers) {
+    try {
+      fn();
+    } catch {
+      // 무시
+    }
+  }
+  leaveHandlers = [];
   const hash = getCurrentHash();
 
   if (hash === '#/') {
@@ -503,7 +553,7 @@ function renderRoute() {
     return;
   }
 
-  const teacherRoute = TEACHER_ROUTES.find((item) => item.hash === hash);
+  const teacherRoute = TEACHER_ROUTES.find((item) => item.hash === hash.split('?')[0]);
   if (teacherRoute) {
     renderTeacherPage(teacherRoute);
     return;

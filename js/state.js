@@ -3,7 +3,8 @@ import { calculatePH, applyPhMeasurementError } from './chem.js';
 import {
   createInitialState,
   createInitialStage4,
-  createInitialStage5
+  createInitialStage5,
+  createInitialEval
 } from './flow.js';
 import { api, apiEnabled, registerSyncSource, scheduleSync } from './api.js';
 
@@ -63,7 +64,7 @@ export function getCachedSettings() {
   }
 }
 
-const curveCache = new Map(); // titrant -> { updatedAt, phs, stepMl }
+const curveCache = new Map(); // titrant -> { phs, stepMl }  (평가용은 'eval:' 접두어)
 
 /** 서버에서 최신 설정을 받아 온다. 설정이 바뀌었으면 pH 표를 버린다. */
 export async function refreshSettings() {
@@ -130,6 +131,26 @@ export function exactPhAt(titrantConc, volumeMl) {
   });
 }
 
+/** 평가(E2)용 pH 표: 학생마다 무작위로 배정된 시료라 따로 받는다. */
+export async function prepareEvalCurve(titrantConc) {
+  const key = `eval:${titrantConc}`;
+  if (!apiEnabled() || !titrantConc || curveCache.has(key)) {
+    return;
+  }
+  const identity = getIdentity();
+  const data = await api.evalCurve(identity.studentId, titrantConc);
+  curveCache.set(key, { phs: data.phs, stepMl: data.step_ml });
+}
+
+export function evalPhAt(titrantConc, volumeMl) {
+  const curve = curveCache.get(`eval:${titrantConc}`);
+  if (!curve) {
+    throw new Error('평가용 pH 표가 준비되지 않았어요.');
+  }
+  const idx = Math.max(0, Math.min(curve.phs.length - 1, Math.round(volumeMl / curve.stepMl)));
+  return curve.phs[idx];
+}
+
 // ---------- 학생 기록 ----------
 
 export function loadState() {
@@ -179,6 +200,13 @@ export function loadState() {
         final: { ...createInitialStage5().final, ...((parsed.stage5 || {}).final || {}) }
       },
       finalSubmission: parsed.finalSubmission || null,
+      reflection: { answers: {}, savedAt: null, ...(parsed.reflection || {}) },
+      eval: {
+        ...createInitialEval(),
+        ...(parsed.eval || {}),
+        interpretation: { ...createInitialEval().interpretation, ...((parsed.eval || {}).interpretation || {}) }
+      },
+      evalSubmission: parsed.evalSubmission || null,
       events: Array.isArray(parsed.events) ? parsed.events : []
     };
   } catch {

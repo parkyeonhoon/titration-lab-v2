@@ -12,6 +12,7 @@
  *   DAILY_AI_LIMIT  하루 전체 AI 요청 최대 횟수 (기본 500)
  */
 import { calculatePH, ACIDS, TITRANT_CONCS } from '../js/chem.js';
+import { seedDemoData } from './demo.js';
 
 export const LIMITS = {
   teamMax: 8,
@@ -179,13 +180,17 @@ async function registerStudent(env, body) {
  * 정체와 농도 대신 측정값 표만 내려준다.
  */
 export function buildCurve(settings, titrantConc) {
+  return buildCurveFor(settings.unknown_acid, settings.unknown_conc, settings.sample_volume_ml, titrantConc);
+}
+
+export function buildCurveFor(acid, conc, sampleVolumeMl, titrantConc) {
   const steps = Math.round(LIMITS.maxBuretMl / LIMITS.volumeStepMl);
   const phs = new Array(steps + 1);
   for (let i = 0; i <= steps; i += 1) {
     const ph = calculatePH({
-      acidId: settings.unknown_acid,
-      acidConcM: settings.unknown_conc,
-      acidVolumeMl: settings.sample_volume_ml,
+      acidId: acid,
+      acidConcM: conc,
+      acidVolumeMl: sampleVolumeMl,
       titrantConcM: titrantConc,
       titrantVolumeMl: i * LIMITS.volumeStepMl
     });
@@ -217,8 +222,12 @@ async function syncStudent(env, body) {
 
   let savedRuns = 0;
   for (const run of runs) {
+    if (run && run.mode === 'eval') {
+      await saveEvalRun(env, student.id, run);
+      continue;
+    }
     if (!run || run.mode !== 'practice') {
-      continue; // 평가 모드 기록은 6단계의 평가 전용 API로만 받는다.
+      continue;
     }
     const round = intIn(run.round, 1, LIMITS.maxPracticeRounds, '회차');
     const points = Array.isArray(run.points) ? run.points.slice(0, LIMITS.maxPointsPerRun) : [];
@@ -295,7 +304,7 @@ async function syncStudent(env, body) {
 async function submit(env, body) {
   const student = await requireStudent(env, body.student_id);
   const kind = body.kind;
-  if (kind !== 'interpretation' && kind !== 'final') {
+  if (kind !== 'interpretation' && kind !== 'final' && kind !== 'eval') {
     throw new HttpError(400, '제출 종류가 올바르지 않아요.');
   }
   if (!body.payload || typeof body.payload !== 'object') {
@@ -309,6 +318,17 @@ async function submit(env, body) {
       .first();
     if (!first) {
       throw new HttpError(409, '4차시 해석(13번)을 먼저 제출해야 해요.');
+    }
+  }
+
+  if (kind === 'eval') {
+    const run = await env.DB.prepare(
+      "SELECT id FROM runs WHERE student_id = ? AND mode = 'eval' AND ended_at IS NOT NULL"
+    )
+      .bind(student.id)
+      .first();
+    if (!run) {
+      throw new HttpError(409, '평가 실험(E2)을 먼저 끝내야 해요.');
     }
   }
 
@@ -741,6 +761,251 @@ async function aiChat(env, body) {
   return { reply, mode };
 }
 
+
+// ---------- 7차시 평가 모드 ----------
+
+const EVAL_ACIDS = ['hcl', 'formic', 'acetic'];
+
+function randomEvalConc() {
+  // 0.06 ~ 0.15 M, 0.005 간격
+  const steps = Math.round((0.15 - 0.06) / 0.005);
+  return Math.round((0.06 + Math.floor(Math.random() * (steps + 1)) * 0.005) * 1000) / 1000;
+}
+
+async function getAssignment(env, studentId) {
+  return env.DB.prepare('SELECT * FROM eval_assignments WHERE student_id = ?').bind(studentId).first();
+}
+
+async function evalStart(env, body) {
+  const student = await requireStudent(env, body.student_id);
+  const settings = await getSettings(env);
+  if (!settings.eval_open) {
+    throw new HttpError(403, '선생님이 아직 평가를 열지 않았어요.');
+  }
+  let a = await getAssignment(env, student.id);
+  if (!a) {
+    const acid = EVAL_ACIDS[Math.floor(Math.random() * EVAL_ACIDS.length)];
+    await env.DB.prepare(
+      'INSERT OR IGNORE INTO eval_assignments (student_id, acid, conc, sample_volume_ml) VALUES (?, ?, ?, ?)'
+    )
+      .bind(student.id, acid, randomEvalConc(), settings.sample_volume_ml)
+      .run();
+    a = await getAssignment(env, student.id);
+  }
+  // 정답(acid, conc)은 보내지 않는다.
+  return { started: true, sample_volume_ml: a.sample_volume_ml, error_mode: Boolean(settings.error_mode) };
+}
+
+async function evalCurve(env, url) {
+  const student = await requireStudent(env, url.searchParams.get('student_id'));
+  const titrant = Number(url.searchParams.get('titrant'));
+  if (!TITRANT_CONCS.some((c) => Math.abs(c - titrant) < 1e-9)) {
+    throw new HttpError(400, '표준 용액 농도 값이 올바르지 않아요.');
+  }
+  const a = await getAssignment(env, student.id);
+  if (!a) {
+    throw new HttpError(409, '평가를 먼저 시작해 주세요.');
+  }
+  const ended = await env.DB.prepare(
+    "SELECT titrant_conc FROM runs WHERE student_id = ? AND mode = 'eval'"
+  )
+    .bind(student.id)
+    .first();
+  if (ended && ended.titrant_conc !== null && Math.abs(ended.titrant_conc - titrant) > 1e-9) {
+    throw new HttpError(409, '평가에서는 처음 고른 표준 용액만 쓸 수 있어요.');
+  }
+  return {
+    titrant,
+    step_ml: LIMITS.volumeStepMl,
+    max_ml: LIMITS.maxBuretMl,
+    sample_volume_ml: a.sample_volume_ml,
+    phs: buildCurveFor(a.acid, a.conc, a.sample_volume_ml, titrant)
+  };
+}
+
+/** 평가 실험은 딱 1회. 끝낸(ended_at) 기록은 다시 바꿀 수 없다. */
+async function saveEvalRun(env, studentId, run) {
+  const a = await getAssignment(env, studentId);
+  if (!a) {
+    return;
+  }
+  const existing = await env.DB.prepare(
+    "SELECT id, ended_at FROM runs WHERE student_id = ? AND mode = 'eval' AND round = 1"
+  )
+    .bind(studentId)
+    .first();
+  if (existing && existing.ended_at) {
+    return; // 이미 끝난 평가 실험은 무시 (수정 불가)
+  }
+  const points = Array.isArray(run.points) ? run.points.slice(0, LIMITS.maxPointsPerRun) : [];
+  const saved = await env.DB.prepare(
+    `INSERT INTO runs (student_id, mode, round, titrant_conc, indicator, titrant_reason,
+       indicator_reason, endpoint_volume, restarted_count, started_at, ended_at)
+     VALUES (?, 'eval', 1, ?, ?, ?, ?, ?, 0, ?, ?)
+     ON CONFLICT (student_id, mode, round) DO UPDATE SET
+       titrant_conc = excluded.titrant_conc,
+       indicator = excluded.indicator,
+       titrant_reason = excluded.titrant_reason,
+       indicator_reason = excluded.indicator_reason,
+       endpoint_volume = excluded.endpoint_volume,
+       started_at = excluded.started_at,
+       ended_at = excluded.ended_at
+     RETURNING id`
+  )
+    .bind(
+      studentId,
+      numOrNull(run.titrantConc),
+      text(run.indicator, 40),
+      text(run.titrantReason),
+      text(run.indicatorReason),
+      numOrNull(run.endpointVolume),
+      text(run.startedAt, 40),
+      text(run.endedAt, 40)
+    )
+    .first();
+  const stmts = [env.DB.prepare('DELETE FROM run_points WHERE run_id = ?').bind(saved.id)];
+  for (const pt of points) {
+    const seq = Number(pt?.seq);
+    const vol = numOrNull(pt?.volumeMl);
+    const ph = numOrNull(pt?.ph);
+    if (Number.isInteger(seq) && vol !== null && ph !== null) {
+      stmts.push(
+        env.DB.prepare('INSERT OR REPLACE INTO run_points (run_id, seq, volume_ml, ph) VALUES (?, ?, ?, ?)')
+          .bind(saved.id, seq, vol, ph)
+      );
+    }
+  }
+  await env.DB.batch(stmts);
+}
+
+// ---------- 교사: 학생 기록 ----------
+
+async function runsWithPoints(env, studentId) {
+  const { results: runs } = await env.DB.prepare(
+    'SELECT * FROM runs WHERE student_id = ? ORDER BY mode, round'
+  )
+    .bind(studentId)
+    .all();
+  for (const run of runs) {
+    const { results } = await env.DB.prepare(
+      'SELECT seq, volume_ml, ph FROM run_points WHERE run_id = ? ORDER BY seq'
+    )
+      .bind(run.id)
+      .all();
+    run.points = results.map((r) => ({ seq: r.seq, volumeMl: r.volume_ml, ph: r.ph }));
+  }
+  return runs;
+}
+
+async function teacherStudent(env, url) {
+  const student = await requireStudent(env, url.searchParams.get('id'));
+  const [runs, events, chats, subs, ai, comps, assignment] = await Promise.all([
+    runsWithPoints(env, student.id),
+    env.DB.prepare('SELECT page, action, payload_json, ts FROM events WHERE student_id = ? ORDER BY ts DESC, id DESC LIMIT 300')
+      .bind(student.id)
+      .all(),
+    env.DB.prepare('SELECT page, mode, role, content, ts FROM chats WHERE student_id = ? ORDER BY ts, id').bind(student.id).all(),
+    env.DB.prepare('SELECT kind, payload_json, confidence_json, ts FROM submissions WHERE student_id = ?').bind(student.id).all(),
+    getAiResultRow(env, student.id),
+    env.DB.prepare('SELECT item, mine, ai, decision, reason, ts FROM comparisons WHERE student_id = ? ORDER BY id')
+      .bind(student.id)
+      .all(),
+    getAssignment(env, student.id)
+  ]);
+  const submissions = {};
+  for (const r of subs.results) {
+    submissions[r.kind] = {
+      payload: JSON.parse(r.payload_json),
+      confidence: r.confidence_json ? JSON.parse(r.confidence_json) : null,
+      ts: r.ts
+    };
+  }
+  return {
+    student,
+    runs,
+    events: events.results.map((e) => ({ ...e, payload: safeParse(e.payload_json) })),
+    chats: chats.results,
+    submissions,
+    ai_result: ai ? JSON.parse(ai.payload_json) : null,
+    comparisons: comps.results,
+    eval_assignment: assignment ? { ...assignment, scores: safeParse(assignment.scores_json) } : null
+  };
+}
+
+function safeParse(text) {
+  if (!text) {
+    return null;
+  }
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
+}
+
+/** 평가 관리(T5): 학생별 시료와 정답, 제출한 해석, 점수 */
+async function teacherEval(env) {
+  const { results } = await env.DB.prepare(
+    `SELECT s.id, s.team_no, s.student_no, a.acid, a.conc, a.sample_volume_ml, a.scores_json, a.comment, a.scored_at,
+       r.titrant_conc, r.indicator, r.endpoint_volume, r.ended_at,
+       sub.payload_json AS eval_payload, sub.ts AS submitted_at
+     FROM students s
+     JOIN eval_assignments a ON a.student_id = s.id
+     LEFT JOIN runs r ON r.student_id = s.id AND r.mode = 'eval'
+     LEFT JOIN submissions sub ON sub.student_id = s.id AND sub.kind = 'eval'
+     ORDER BY s.team_no, s.student_no`
+  ).all();
+  return {
+    rows: results.map((r) => ({
+      ...r,
+      acid_name: ACIDS[r.acid]?.name || r.acid,
+      acid_strong: Boolean(ACIDS[r.acid]?.strong),
+      // 정답 중화점 부피 = 산의 몰수 / NaOH 농도
+      answer_equivalence_ml: r.titrant_conc ? Math.round(((r.conc * r.sample_volume_ml) / r.titrant_conc) * 100) / 100 : null,
+      scores: safeParse(r.scores_json),
+      eval_payload: safeParse(r.eval_payload)
+    }))
+  };
+}
+
+async function teacherScore(env, body) {
+  const student = await requireStudent(env, body.student_id);
+  const a = await getAssignment(env, student.id);
+  if (!a) {
+    throw new HttpError(404, '이 학생은 아직 평가를 시작하지 않았어요.');
+  }
+  const scores = {};
+  for (const [key, value] of Object.entries(body.scores || {})) {
+    const n = Number(value);
+    if (/^[a-z_]{1,30}$/.test(key) && Number.isInteger(n) && n >= 0 && n <= 5) {
+      scores[key] = n;
+    }
+  }
+  await env.DB.prepare(
+    "UPDATE eval_assignments SET scores_json = ?, comment = ?, scored_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE student_id = ?"
+  )
+    .bind(JSON.stringify(scores), text(body.comment, 2000), student.id)
+    .run();
+  return { ok: true, scores };
+}
+
+/** 내보내기(T6)용 전체 기록 */
+async function teacherExport(env) {
+  const q = (sql) => env.DB.prepare(sql).all().then((r) => r.results);
+  const [students, runs, points, events, chats, submissions, comparisons, aiResults, assignments] = await Promise.all([
+    q('SELECT * FROM students ORDER BY team_no, student_no'),
+    q('SELECT * FROM runs ORDER BY student_id, mode, round'),
+    q('SELECT * FROM run_points ORDER BY run_id, seq'),
+    q('SELECT * FROM events ORDER BY student_id, ts, id'),
+    q('SELECT * FROM chats ORDER BY student_id, ts, id'),
+    q('SELECT * FROM submissions ORDER BY student_id, kind'),
+    q('SELECT * FROM comparisons ORDER BY student_id, id'),
+    q('SELECT * FROM ai_results ORDER BY student_id, id'),
+    q('SELECT * FROM eval_assignments ORDER BY student_id')
+  ]);
+  return { students, runs, points, events, chats, submissions, comparisons, ai_results: aiResults, eval_assignments: assignments };
+}
+
 // ---------- 교사 API (프로토타입: 로그인 없음) ----------
 
 async function updateSettings(env, body) {
@@ -803,11 +1068,18 @@ async function teacherOverview(env) {
        (SELECT e.page FROM events e WHERE e.student_id = s.id ORDER BY e.ts DESC, e.id DESC LIMIT 1) AS last_page,
        (SELECT MAX(e.ts) FROM events e WHERE e.student_id = s.id) AS last_active,
        (SELECT COUNT(*) FROM chats c WHERE c.student_id = s.id AND c.role = 'user') AS ai_questions,
-       (SELECT GROUP_CONCAT(sub.kind) FROM submissions sub WHERE sub.student_id = s.id) AS submitted
+       (SELECT GROUP_CONCAT(sub.kind) FROM submissions sub WHERE sub.student_id = s.id) AS submitted,
+       (SELECT COALESCE(SUM(r.restarted_count), 0) FROM runs r WHERE r.student_id = s.id AND r.mode = 'practice') AS restarts,
+       (SELECT COUNT(*) FROM runs r WHERE r.student_id = s.id AND r.mode = 'eval' AND r.ended_at IS NOT NULL) AS eval_done
      FROM students s
      ORDER BY s.team_no, s.student_no`
   ).all();
   return { students: results };
+}
+
+async function seedDemo(env) {
+  const settings = await getSettings(env);
+  return seedDemoData(env, settings, { buildCurve, registerStudent: (b) => registerStudent(env, b) });
 }
 
 async function resetAll(env, body) {
@@ -815,7 +1087,7 @@ async function resetAll(env, body) {
     throw new HttpError(400, '확인 문구가 필요해요.');
   }
   await env.DB.batch(
-    ['run_points', 'runs', 'events', 'chats', 'submissions', 'ai_results', 'comparisons', 'students'].map(
+    ['run_points', 'runs', 'events', 'chats', 'submissions', 'ai_results', 'comparisons', 'eval_assignments', 'students'].map(
       (t) => env.DB.prepare(`DELETE FROM ${t}`)
     )
   );
@@ -858,6 +1130,29 @@ async function route(request, env, url) {
   }
   if (method === 'GET' && pathname === '/api/student/ai-result') {
     return getOwnAiResult(env, url);
+  }
+
+  if (method === 'POST' && pathname === '/api/eval/start') {
+    return evalStart(env, await readJson(request));
+  }
+  if (method === 'GET' && pathname === '/api/eval/curve') {
+    return evalCurve(env, url);
+  }
+
+  if (method === 'GET' && pathname === '/api/teacher/student') {
+    return teacherStudent(env, url);
+  }
+  if (method === 'GET' && pathname === '/api/teacher/eval') {
+    return teacherEval(env);
+  }
+  if (method === 'PUT' && pathname === '/api/teacher/eval-score') {
+    return teacherScore(env, await readJson(request));
+  }
+  if (method === 'GET' && pathname === '/api/teacher/export') {
+    return teacherExport(env);
+  }
+  if (method === 'POST' && pathname === '/api/teacher/demo') {
+    return seedDemo(env);
   }
 
   if (method === 'GET' && pathname === '/api/teacher/settings') {
