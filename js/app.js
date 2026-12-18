@@ -214,10 +214,6 @@ function renderStudentPage(index) {
   topInner.append(topRow, track);
   topBar.appendChild(topInner);
 
-  const main = document.createElement('main');
-  main.className = 'page-main';
-  main.appendChild(entry.module.render());
-
   const bottomNav = document.createElement('nav');
   bottomNav.className = 'bottom-nav';
   bottomNav.setAttribute('aria-label', '페이지 이동');
@@ -238,14 +234,54 @@ function renderStudentPage(index) {
     bottomInner.appendChild(spacer);
   }
 
+  let gateState = {
+    allowed: true,
+    reason: '',
+    onNext: null
+  };
+
+  let nextBtn = null;
+  let nextHint = null;
+
   if (nextEntry) {
-    const nextBtn = document.createElement('button');
+    const nextGroup = document.createElement('div');
+    nextGroup.className = 'next-group';
+
+    nextHint = document.createElement('span');
+    nextHint.className = 'next-hint';
+
+    nextBtn = document.createElement('button');
     nextBtn.type = 'button';
     nextBtn.className = 'btn btn-primary';
     nextBtn.textContent = '다음';
-    nextBtn.addEventListener('click', () => navigate(nextEntry.hash));
-    bottomInner.appendChild(nextBtn);
+    nextBtn.addEventListener('click', () => {
+      if (!gateState.allowed) {
+        return;
+      }
+      const targetHash = gateState.onNext ? gateState.onNext() : null;
+      navigate(targetHash || nextEntry.hash);
+    });
+
+    nextGroup.append(nextHint, nextBtn);
+    bottomInner.appendChild(nextGroup);
   }
+
+  function updateNextGate(nextGate) {
+    gateState = {
+      ...gateState,
+      ...nextGate
+    };
+    if (nextBtn) {
+      nextBtn.disabled = !gateState.allowed;
+    }
+    if (nextHint) {
+      nextHint.textContent = gateState.allowed ? '' : (gateState.reason || '');
+    }
+  }
+
+  const main = document.createElement('main');
+  main.className = 'page-main';
+  main.appendChild(entry.module.render({ navigate, updateNextGate }));
 
   bottomNav.appendChild(bottomInner);
 
