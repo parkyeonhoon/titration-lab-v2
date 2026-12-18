@@ -1,16 +1,23 @@
 /**
- * 실험실 기본 설정 (2차 작업: 서버 연결 전 임시 설정 포함)
+ * 실험실 기본 설정
  */
 export const CONFIG = {
-  // 임시 미지 시료 설정 (3번 페이지 등 학생 화면에서는 정체와 농도를 표시하지 않음)
-  // acid: 'hcl' | 'formic' | 'acetic'
-  demoUnknownSample: {
-    label: '미지 산 A',
-    acid: 'acetic',
-    concM: 0.10,
+  // Cloudflare Worker 주소. 비워 두면 서버 없이 이 브라우저 안에서만 동작한다(연습용).
+  // 예: 'https://titration-lab-v2.<계정이름>.workers.dev'
+  workerUrl: '',
+
+  // 서버 없이 동작할 때만 쓰는 연습용 시료. 서버를 연결하면 쓰지 않는다.
+  // 실제 수업의 미지 시료는 교사 화면(T1)에서 정하고 서버(D1)에만 저장한다.
+  offlineSample: {
+    acid: 'formic',
+    concM: 0.08,
     volumeMl: 20.0,
     errorMode: false
   },
+
+  sampleLabel: '미지 산 A',
+  teamMax: 8,
+  studentMax: 6,
   maxBuretMl: 50.0,
   maxPracticeRounds: 3
 };

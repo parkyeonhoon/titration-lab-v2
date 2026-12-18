@@ -32,7 +32,67 @@ import * as t5 from './pages/t5.js';
 import * as t6 from './pages/t6.js';
 
 import { canAccessStudentRoute } from './flow.js';
-import { loadState } from './state.js';
+import { loadState, getIdentity, refreshSettings } from './state.js';
+import { apiEnabled, getSyncStatus } from './api.js';
+
+const SYNC_LABELS = {
+  idle: '',
+  pending: '저장 대기',
+  saving: '저장 중…',
+  saved: '서버에 저장됨',
+  error: '저장 실패 · 다시 시도 중'
+};
+
+function createSyncBadge() {
+  if (!apiEnabled()) {
+    return null;
+  }
+  const badge = document.createElement('span');
+  badge.className = 'sync-badge';
+  const update = (status) => {
+    badge.dataset.status = status;
+    badge.textContent = SYNC_LABELS[status] || '';
+    badge.hidden = !badge.textContent;
+  };
+  update(getSyncStatus());
+  window.addEventListener('sync-status', (e) => {
+    if (badge.isConnected) {
+      update(e.detail);
+    }
+  });
+  return badge;
+}
+
+function renderMessageCard(kickerText, titleText, descText, buttonText, buttonHash) {
+  const card = document.createElement('section');
+  card.className = 'page-card';
+  const kicker = document.createElement('p');
+  kicker.className = 'page-kicker';
+  kicker.textContent = kickerText;
+  const title = document.createElement('h1');
+  title.className = 'page-title';
+  title.textContent = titleText;
+  const desc = document.createElement('p');
+  desc.className = 'page-desc';
+  desc.textContent = descText;
+  card.append(kicker, title, desc);
+  if (buttonText) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'btn btn-primary';
+    btn.style.marginTop = '18px';
+    btn.textContent = buttonText;
+    btn.addEventListener('click', () => {
+      if (buttonHash === window.location.hash) {
+        renderRoute();
+      } else {
+        window.location.hash = buttonHash;
+      }
+    });
+    card.appendChild(btn);
+  }
+  return card;
+}
 
 const STUDENT_FLOW = [
   { hash: '#/p/0', stage: '공통', label: '0번 페이지', ai: 'none', module: p0 },
@@ -71,6 +131,7 @@ const TEACHER_ROUTES = [
 ];
 
 const appEl = document.getElementById('app');
+let renderToken = 0;
 
 function navigate(hash) {
   if (window.location.hash === hash) {
@@ -201,6 +262,18 @@ function renderStudentPage(index) {
 
   meta.append(stagePill, counter);
 
+  const identity = getIdentity();
+  if (identity) {
+    const who = document.createElement('span');
+    who.className = 'identity-chip';
+    who.textContent = `${identity.teamNo}모둠 ${identity.studentNo}번`;
+    meta.appendChild(who);
+  }
+  const syncBadge = createSyncBadge();
+  if (syncBadge) {
+    meta.appendChild(syncBadge);
+  }
+
   const homeBtn = document.createElement('button');
   homeBtn.type = 'button';
   homeBtn.className = 'btn';
@@ -289,8 +362,20 @@ function renderStudentPage(index) {
   const main = document.createElement('main');
   main.className = 'page-main';
 
-  const access = canAccessStudentRoute(loadState(), entry.hash);
-  if (!access.allowed) {
+  const needsIdentity = entry.hash !== '#/p/0' && !getIdentity();
+  const access = needsIdentity ? { allowed: true } : canAccessStudentRoute(loadState(), entry.hash);
+  if (needsIdentity) {
+    main.appendChild(
+      renderMessageCard(
+        `${entry.stage} · ${entry.label}`,
+        '먼저 이름표를 골라 주세요',
+        '0번 페이지에서 모둠 번호와 개인 번호를 고르면 시작할 수 있어요.',
+        '0번 페이지로 이동',
+        '#/p/0'
+      )
+    );
+    updateNextGate({ allowed: false, reason: '이름표를 먼저 골라 주세요.' });
+  } else if (!access.allowed) {
     const blockedCard = document.createElement('section');
     blockedCard.className = 'page-card';
 
@@ -316,6 +401,34 @@ function renderStudentPage(index) {
     blockedCard.append(kicker, title, desc, goBtn);
     main.appendChild(blockedCard);
     updateNextGate({ allowed: false, reason: access.reason });
+  } else if (entry.module.prepare) {
+    // 서버에서 필요한 값(pH 표, 설정)을 받아 온 뒤 그린다.
+    const loading = renderMessageCard(`${entry.stage} · ${entry.label}`, '준비하는 중…', '잠시만 기다려 주세요.');
+    main.appendChild(loading);
+    updateNextGate({ allowed: false, reason: '' });
+    const token = ++renderToken;
+    entry.module
+      .prepare()
+      .then(() => {
+        if (token !== renderToken) {
+          return;
+        }
+        main.replaceChildren(entry.module.render({ navigate, updateNextGate }));
+      })
+      .catch((err) => {
+        if (token !== renderToken) {
+          return;
+        }
+        main.replaceChildren(
+          renderMessageCard(
+            `${entry.stage} · ${entry.label}`,
+            '서버에 연결하지 못했어요',
+            err.message || '잠시 뒤 다시 시도해 주세요.',
+            '다시 시도',
+            entry.hash
+          )
+        );
+      });
   } else {
     main.appendChild(entry.module.render({ navigate, updateNextGate }));
   }
@@ -411,6 +524,7 @@ function renderNotFound() {
 }
 
 function renderRoute() {
+  renderToken += 1;
   const hash = getCurrentHash();
 
   if (hash === '#/') {
@@ -434,6 +548,11 @@ function renderRoute() {
 }
 
 window.addEventListener('hashchange', renderRoute);
+
+// 서버가 연결되어 있으면 시작할 때 설정을 한 번 받아 둔다.
+if (apiEnabled()) {
+  refreshSettings().catch(() => {});
+}
 window.addEventListener('DOMContentLoaded', renderRoute);
 if (document.readyState !== 'loading') {
   renderRoute();

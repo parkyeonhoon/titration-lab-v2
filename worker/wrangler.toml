@@ -1,0 +1,13 @@
+name = "titration-lab-v2"
+main = "worker.js"
+compatibility_date = "2026-12-01"
+
+[vars]
+# 실험실 화면 주소 (쉼표로 여러 개). 로컬 확인용 주소와 GitHub Pages 주소.
+ALLOWED_ORIGIN = "http://localhost:4173,http://127.0.0.1:4173,https://parkyeonhoon.github.io"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "titration_lab_v2"
+# `npx wrangler d1 create titration_lab_v2` 실행 후 나오는 database_id로 바꾼다.
+database_id = "REPLACE_WITH_DATABASE_ID"

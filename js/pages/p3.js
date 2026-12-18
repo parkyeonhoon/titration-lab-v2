@@ -1,8 +1,13 @@
-import { CONFIG } from '../config.js';
 import { createEl } from '../ui.js';
+import { getSampleInfo, refreshSettings } from '../state.js';
+
+/** 교사가 정한 시료 부피와 오차 설정을 서버에서 받아 둔다. */
+export async function prepare() {
+  await refreshSettings();
+}
 
 export function render() {
-  const sample = CONFIG.demoUnknownSample;
+  const sample = getSampleInfo();
 
   const card = createEl('section', 'page-card');
   card.append(
@@ -25,7 +30,7 @@ export function render() {
 
   const items = [
     ['시료 이름', sample.label],
-    ['준비된 시료 부피', `${sample.volumeMl.toFixed(1)} mL`],
+    ['준비된 시료 부피', sample.volumeMl ? `${sample.volumeMl.toFixed(1)} mL` : '확인 중'],
     ['산의 정체', '비공개 (탐구 대상)'],
     ['시료 농도', '비공개 (탐구 대상)'],
     ['측정 오차', sample.errorMode ? '켜짐 (±0.02 pH, ±0.02 mL)' : '꺼짐']

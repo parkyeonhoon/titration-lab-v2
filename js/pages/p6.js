@@ -1,7 +1,6 @@
 import { CONFIG } from '../config.js';
 import {
   INDICATORS,
-  calculatePH,
   applyPhMeasurementError,
   applyVolumeMeasurementError,
   getIndicatorColor
@@ -10,10 +9,19 @@ import {
   loadState,
   saveState,
   ensureActiveRound,
-  recordEvent
+  recordEvent,
+  prepareCurve,
+  exactPhAt,
+  getSampleInfo
 } from '../state.js';
 import { renderTitrationGraph } from '../graph.js';
 import { createEl } from '../ui.js';
+
+/** 실험대를 그리기 전에 서버에서 pH 표를 받아 둔다. */
+export async function prepare() {
+  const state = loadState();
+  await prepareCurve(state.draft.titrantConc);
+}
 
 export function render({ navigate, updateNextGate }) {
   const state = loadState();
@@ -146,15 +154,8 @@ export function render({ navigate, updateNextGate }) {
       CONFIG.maxBuretMl,
       Math.round((latest.volumeMl + deltaMl) * 100) / 100
     );
-    const sample = CONFIG.demoUnknownSample;
-    const exactPh = calculatePH({
-      acidId: sample.acid,
-      acidConcM: sample.concM,
-      acidVolumeMl: sample.volumeMl,
-      titrantConcM: round.titrantConc,
-      titrantVolumeMl: nextVol
-    });
-    const measuredPh = applyPhMeasurementError(exactPh, sample.errorMode);
+    const exactPh = exactPhAt(round.titrantConc, nextVol);
+    const measuredPh = applyPhMeasurementError(exactPh, getSampleInfo().errorMode);
 
     round.points.push({
       seq: round.points.length,
@@ -175,7 +176,7 @@ export function render({ navigate, updateNextGate }) {
     const latest = getLatestPoint();
     const readVol = applyVolumeMeasurementError(
       latest.volumeMl,
-      CONFIG.demoUnknownSample.errorMode
+      getSampleInfo().errorMode
     );
     round.endpointVolume = Math.round(readVol * 100) / 100;
     recordEvent(state, 6, 'mark_endpoint', {

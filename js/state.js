@@ -4,12 +4,132 @@ import {
   createInitialState,
   createInitialStage4
 } from './flow.js';
+import { api, apiEnabled, registerSyncSource, scheduleSync } from './api.js';
 
-const STORAGE_KEY = 'titration_lab_v2_practice_state';
+const KEY_PREFIX = 'titration_lab_v2';
+const IDENTITY_KEY = `${KEY_PREFIX}_identity`;
+const SETTINGS_KEY = `${KEY_PREFIX}_settings`;
+
+// ---------- 이름표 ----------
+
+/** @returns {{ teamNo: number, studentNo: number, studentId: number|null } | null} */
+export function getIdentity() {
+  try {
+    const raw = window.localStorage.getItem(IDENTITY_KEY);
+    const id = raw ? JSON.parse(raw) : null;
+    if (id && Number.isInteger(id.teamNo) && Number.isInteger(id.studentNo)) {
+      return id;
+    }
+  } catch {
+    // 무시
+  }
+  return null;
+}
+
+export function setIdentity(identity) {
+  window.localStorage.setItem(IDENTITY_KEY, JSON.stringify(identity));
+}
+
+function identityTag() {
+  const id = getIdentity();
+  return id ? `${id.teamNo}-${id.studentNo}` : 'guest';
+}
+
+function stateKey() {
+  return `${KEY_PREFIX}_state_${identityTag()}`;
+}
+
+function syncedEventsKey() {
+  return `${KEY_PREFIX}_synced_events_${identityTag()}`;
+}
+
+function confirmedKindsKey() {
+  return `${KEY_PREFIX}_confirmed_${identityTag()}`;
+}
+
+// ---------- 서버 설정 (학생용: 정답 없음) ----------
+
+export function getCachedSettings() {
+  try {
+    const raw = window.localStorage.getItem(SETTINGS_KEY);
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+}
+
+const curveCache = new Map(); // titrant -> { updatedAt, phs, stepMl }
+
+/** 서버에서 최신 설정을 받아 온다. 설정이 바뀌었으면 pH 표를 버린다. */
+export async function refreshSettings() {
+  if (!apiEnabled()) {
+    return null;
+  }
+  const { settings } = await api.settings();
+  const prev = getCachedSettings();
+  if (!prev || prev.updated_at !== settings.updated_at) {
+    curveCache.clear();
+  }
+  window.localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
+  return settings;
+}
+
+/** 3번·6번 페이지에서 보여 줄 시료 정보 (정체와 농도는 없음) */
+export function getSampleInfo() {
+  if (apiEnabled()) {
+    const s = getCachedSettings();
+    return {
+      label: CONFIG.sampleLabel,
+      volumeMl: s ? Number(s.sample_volume_ml) : null,
+      errorMode: s ? Boolean(s.error_mode) : false
+    };
+  }
+  return {
+    label: CONFIG.sampleLabel,
+    volumeMl: CONFIG.offlineSample.volumeMl,
+    errorMode: CONFIG.offlineSample.errorMode
+  };
+}
+
+/** 실험대에 들어가기 전에 고른 농도의 pH 표를 준비한다. */
+export async function prepareCurve(titrantConc) {
+  if (!apiEnabled() || !titrantConc) {
+    return;
+  }
+  await refreshSettings();
+  const key = String(titrantConc);
+  if (curveCache.has(key)) {
+    return;
+  }
+  const data = await api.curve(titrantConc);
+  curveCache.set(key, { phs: data.phs, stepMl: data.step_ml });
+}
+
+/** 넣은 부피에서의 실제 pH (측정 오차 적용 전). 서버 연결 시에는 서버의 pH 표를 쓴다. */
+export function exactPhAt(titrantConc, volumeMl) {
+  if (apiEnabled()) {
+    const curve = curveCache.get(String(titrantConc));
+    if (!curve) {
+      throw new Error('pH 표가 준비되지 않았어요.');
+    }
+    const idx = Math.max(0, Math.min(curve.phs.length - 1, Math.round(volumeMl / curve.stepMl)));
+    return curve.phs[idx];
+  }
+  const sample = CONFIG.offlineSample;
+  return calculatePH({
+    acidId: sample.acid,
+    acidConcM: sample.concM,
+    acidVolumeMl: sample.volumeMl,
+    titrantConcM: titrantConc,
+    titrantVolumeMl: volumeMl
+  });
+}
+
+// ---------- 학생 기록 ----------
 
 export function loadState() {
   try {
-    const raw = window.localStorage.getItem(STORAGE_KEY);
+    const raw = window.localStorage.getItem(stateKey());
     if (!raw) {
       return createInitialState();
     }
@@ -54,12 +174,46 @@ export function loadState() {
 }
 
 export function saveState(state) {
-  window.localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+  window.localStorage.setItem(stateKey(), JSON.stringify(state));
+  scheduleSync();
+}
+
+function readNumber(key) {
+  const n = Number(window.localStorage.getItem(key));
+  return Number.isInteger(n) && n >= 0 ? n : 0;
+}
+
+if (typeof window !== 'undefined') {
+  registerSyncSource(() => {
+    const identity = getIdentity();
+    if (!identity || !identity.studentId) {
+      return null;
+    }
+    let confirmedKinds = [];
+    try {
+      confirmedKinds = JSON.parse(window.localStorage.getItem(confirmedKindsKey()) || '[]');
+    } catch {
+      confirmedKinds = [];
+    }
+    return {
+      studentId: identity.studentId,
+      state: loadState(),
+      syncedEvents: readNumber(syncedEventsKey()),
+      confirmedKinds,
+      markEvents: (n) => window.localStorage.setItem(syncedEventsKey(), String(n)),
+      markKind: (kind) => {
+        if (!confirmedKinds.includes(kind)) {
+          confirmedKinds.push(kind);
+        }
+        window.localStorage.setItem(confirmedKindsKey(), JSON.stringify(confirmedKinds));
+      }
+    };
+  });
 }
 
 export function resetPracticeState() {
   const fresh = createInitialState();
-  saveState(fresh);
+  window.localStorage.setItem(stateKey(), JSON.stringify(fresh));
   return fresh;
 }
 
@@ -73,18 +227,10 @@ export function recordEvent(state, page, action, payload = {}) {
 }
 
 function measureInitialPoint(titrantConc) {
-  const sample = CONFIG.demoUnknownSample;
-  const exactPh = calculatePH({
-    acidId: sample.acid,
-    acidConcM: sample.concM,
-    acidVolumeMl: sample.volumeMl,
-    titrantConcM: titrantConc,
-    titrantVolumeMl: 0
-  });
   return {
     seq: 0,
     volumeMl: 0,
-    ph: applyPhMeasurementError(exactPh, sample.errorMode)
+    ph: applyPhMeasurementError(exactPhAt(titrantConc, 0), getSampleInfo().errorMode)
   };
 }
 
