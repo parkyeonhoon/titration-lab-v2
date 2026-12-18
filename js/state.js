@@ -2,7 +2,8 @@ import { CONFIG } from './config.js';
 import { calculatePH, applyPhMeasurementError } from './chem.js';
 import {
   createInitialState,
-  createInitialStage4
+  createInitialStage4,
+  createInitialStage5
 } from './flow.js';
 import { api, apiEnabled, registerSyncSource, scheduleSync } from './api.js';
 
@@ -41,6 +42,10 @@ function stateKey() {
 
 function syncedEventsKey() {
   return `${KEY_PREFIX}_synced_events_${identityTag()}`;
+}
+
+export function chatStorageKey() {
+  return `${KEY_PREFIX}_chat_${identityTag()}`;
 }
 
 function confirmedKindsKey() {
@@ -166,6 +171,14 @@ export function loadState() {
         }
       },
       stage4Submission: parsed.stage4Submission || null,
+      stage5: {
+        ...createInitialStage5(),
+        ...(parsed.stage5 || {}),
+        differences: { ...((parsed.stage5 || {}).differences || {}) },
+        decisions: { ...((parsed.stage5 || {}).decisions || {}) },
+        final: { ...createInitialStage5().final, ...((parsed.stage5 || {}).final || {}) }
+      },
+      finalSubmission: parsed.finalSubmission || null,
       events: Array.isArray(parsed.events) ? parsed.events : []
     };
   } catch {

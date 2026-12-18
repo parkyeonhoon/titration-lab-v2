@@ -34,6 +34,7 @@ import * as t6 from './pages/t6.js';
 import { canAccessStudentRoute } from './flow.js';
 import { loadState, getIdentity, refreshSettings } from './state.js';
 import { apiEnabled, getSyncStatus } from './api.js';
+import { mountAiAssistant } from './chat.js';
 
 const SYNC_LABELS = {
   idle: '',
@@ -150,6 +151,7 @@ function getCurrentHash() {
 }
 
 function renderHome() {
+  document.body.classList.remove('ai-open');
   const screen = document.createElement('div');
   screen.className = 'home-screen';
 
@@ -192,47 +194,6 @@ function renderHome() {
 
   screen.append(center, footer);
   appEl.replaceChildren(screen);
-}
-
-function createAiButton(aiMode) {
-  if (aiMode === 'none') {
-    return null;
-  }
-
-  const wrap = document.createElement('div');
-  wrap.className = 'ai-fab-wrap';
-
-  const notice = document.createElement('div');
-  notice.className = 'ai-notice';
-  notice.hidden = true;
-
-  const btn = document.createElement('button');
-  btn.type = 'button';
-  btn.className = aiMode === 'locked' ? 'ai-fab locked' : 'ai-fab';
-  btn.setAttribute('aria-label', 'AI 조교');
-
-  const icon = document.createElement('span');
-  icon.setAttribute('aria-hidden', 'true');
-  icon.textContent = aiMode === 'locked' ? '🔒' : '💬';
-
-  const text = document.createElement('span');
-  text.textContent = 'AI 조교';
-
-  btn.append(icon, text);
-
-  btn.addEventListener('click', () => {
-    if (aiMode === 'locked') {
-      notice.textContent = '지금은 AI 없이 스스로 해 보는 시간이에요';
-    } else if (aiMode === 'compare') {
-      notice.textContent = 'AI 조교(비교 모드) 연결 전 화면입니다.';
-    } else {
-      notice.textContent = 'AI 조교(질문 모드) 연결 전 화면입니다.';
-    }
-    notice.hidden = !notice.hidden;
-  });
-
-  wrap.append(notice, btn);
-  return wrap;
 }
 
 function renderStudentPage(index) {
@@ -438,7 +399,8 @@ function renderStudentPage(index) {
   bottomNav.appendChild(bottomInner);
 
   const nodes = [topBar, main, bottomNav];
-  const aiWrap = createAiButton(entry.ai);
+  const pageId = entry.hash.replace('#/p/', '').replace('#/e/', 'E');
+  const aiWrap = mountAiAssistant({ mode: entry.ai, pageId });
   if (aiWrap) {
     nodes.push(aiWrap);
   }
@@ -446,6 +408,7 @@ function renderStudentPage(index) {
 }
 
 function renderTeacherPage(route) {
+  document.body.classList.remove('ai-open');
   const topBar = document.createElement('header');
   topBar.className = 'top-bar';
 

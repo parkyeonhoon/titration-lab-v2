@@ -185,3 +185,67 @@ test('12번 조건부 질문: 3차시에 "필요 없음"을 고른 경우 지시
   fillValidStage4(stateWithInd, { withIndicatorSelfEval: false });
   assert.equal(validateInterpretation(stateWithInd).valid, false);
 });
+
+// ---------- 5차시 비교 ----------
+import {
+  createInitialStage5,
+  buildComparisonRows,
+  validateDifferences,
+  validateDecisions,
+  submitFinal,
+  isFinalLocked
+} from '../js/flow.js';
+
+function makeStage5State() {
+  const state = createInitialState();
+  state.stage4Submission = {
+    locked: true,
+    submittedAt: '2026-12-18T00:00:00Z',
+    payload: {
+      graph: { eqPoint: { volumeMl: 20.0, ph: 8.7 } },
+      interpretation: { acidStrength: 'weak', concentrationM: '0.1', recommendedIndicator: 'phenolphthalein' }
+    }
+  };
+  state.stage5 = createInitialStage5();
+  state.stage5.aiResult = {
+    equivalence_volume_ml: 20.5, acid_strength: 'weak', concentration_m: 0.1025, recommended_indicator: 'btb'
+  };
+  return state;
+}
+
+test('비교 표의 내 결과는 13번 제출본에서 가져온다', () => {
+  const state = makeStage5State();
+  state.stage4.interpretation.acidStrength = 'strong'; // 제출 뒤 초안이 바뀌어도 영향 없음
+  const rows = buildComparisonRows(state, { phenolphthalein: '페놀프탈레인', btb: 'BTB' });
+  assert.equal(rows.find((r) => r.id === 'strength').mineText, '약산');
+  assert.equal(rows.find((r) => r.id === 'indicator').aiText, 'BTB');
+  assert.equal(rows.find((r) => r.id === 'equivalence').mineText, '20.00 mL');
+});
+
+test('17번은 모든 비교·결정·최종 해석을 마쳐야 제출되고, 13번 원본은 그대로 남는다', () => {
+  const state = makeStage5State();
+  const original = JSON.stringify(state.stage4Submission);
+  assert.equal(submitFinal(state).ok, false);
+
+  for (const id of ['equivalence', 'strength', 'concentration', 'indicator']) {
+    state.stage5.differences[id] = 'same';
+  }
+  assert.equal(validateDifferences(state).valid, true);
+  for (const id of ['equivalence', 'strength', 'concentration', 'indicator']) {
+    state.stage5.decisions[id] = { decision: 'reject', reason: '' };
+  }
+  assert.equal(validateDecisions(state).valid, false, '근거가 없으면 안 됨');
+  for (const id of ['equivalence', 'strength', 'concentration', 'indicator']) {
+    state.stage5.decisions[id].reason = '데이터 근거';
+  }
+  Object.assign(state.stage5.final, {
+    acidStrength: 'weak', acidStrengthReason: '처음 pH', concentrationM: '0.1',
+    concentrationReason: '계산', indicator: 'phenolphthalein', indicatorReason: '변색', reflection: '배움'
+  });
+  const res = submitFinal(state);
+  assert.equal(res.ok, true);
+  assert.equal(isFinalLocked(state), true);
+  assert.equal(res.submission.payload.comparisons.length, 4);
+  assert.equal(JSON.stringify(state.stage4Submission), original);
+  assert.equal(submitFinal(state).ok, false, '두 번 제출할 수 없음');
+});

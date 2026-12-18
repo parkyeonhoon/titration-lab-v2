@@ -1065,3 +1065,324 @@ button {
 .identity-chip[hidden] {
   display: none;
 }
+
+/* ---------- 5단계: AI 조교 채팅 창 ---------- */
+.ai-fab.active {
+  background: var(--primary-hover);
+}
+
+.ai-panel {
+  position: fixed;
+  z-index: 30;
+  right: 16px;
+  top: 96px;
+  bottom: 84px; /* [이전] [다음] 버튼을 가리지 않는다 */
+  width: 360px;
+  display: flex;
+  flex-direction: column;
+  background: #ffffff;
+  border: 1px solid #dbe3ee;
+  border-radius: 16px;
+  box-shadow: 0 16px 40px rgba(15, 23, 42, 0.18);
+  overflow: hidden;
+}
+
+.ai-panel[hidden] {
+  display: none;
+}
+
+.ai-panel.minimized {
+  top: auto;
+  height: auto;
+}
+
+.ai-panel.minimized .ai-panel-body {
+  display: none;
+}
+
+.ai-panel-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 12px 10px 16px;
+  border-bottom: 1px solid #e2e8f0;
+  background: #f8fafc;
+}
+
+.ai-panel-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 16px;
+}
+
+.ai-mode-badge {
+  padding: 2px 10px;
+  border-radius: 999px;
+  font-size: 13px;
+  font-weight: 700;
+  background: #dbeafe;
+  color: #1d4ed8;
+}
+
+.ai-mode-badge.compare {
+  background: #ede9fe;
+  color: #6d28d9;
+}
+
+.ai-panel-actions {
+  display: flex;
+  gap: 4px;
+}
+
+.ai-icon-btn {
+  min-width: 44px;
+  min-height: 44px;
+  border: none;
+  border-radius: 10px;
+  background: transparent;
+  font-size: 18px;
+  color: #475569;
+  cursor: pointer;
+}
+
+.ai-icon-btn:hover {
+  background: #e2e8f0;
+}
+
+.ai-panel-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.ai-messages {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.ai-msg {
+  max-width: 88%;
+  padding: 10px 13px;
+  border-radius: 14px;
+  font-size: 16px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+
+.ai-msg-intro {
+  max-width: 100%;
+  background: #f1f5f9;
+  color: #475569;
+  font-size: 15px;
+}
+
+.ai-msg-user {
+  align-self: flex-end;
+  background: var(--primary);
+  color: #ffffff;
+  border-bottom-right-radius: 4px;
+}
+
+.ai-msg-assistant {
+  align-self: flex-start;
+  background: #eef2ff;
+  color: #1e293b;
+  border-bottom-left-radius: 4px;
+}
+
+.ai-msg-pending {
+  align-self: flex-start;
+  background: #f8fafc;
+  color: #64748b;
+  font-style: italic;
+}
+
+.ai-msg-error {
+  align-self: stretch;
+  max-width: 100%;
+  background: #fef2f2;
+  color: #b91c1c;
+  font-size: 15px;
+}
+
+.ai-input-row {
+  display: flex;
+  gap: 8px;
+  padding: 10px;
+  border-top: 1px solid #e2e8f0;
+}
+
+.ai-input {
+  flex: 1;
+  resize: none;
+  min-height: 48px;
+  padding: 10px 12px;
+  font-size: 16px;
+  font-family: inherit;
+  border: 1px solid #cbd5e1;
+  border-radius: 10px;
+}
+
+.ai-send {
+  align-self: stretch;
+}
+
+/* 넓은 화면: 창이 열리면 실험 화면을 왼쪽으로 비켜서 그대로 조작할 수 있게 한다. */
+@media (min-width: 900px) {
+  body.ai-open .page-main {
+    margin-right: 392px;
+  }
+}
+
+/* 좁은 화면: 아래에서 올라오는 창 */
+@media (max-width: 899px) {
+  .ai-panel {
+    left: 0;
+    right: 0;
+    top: auto;
+    bottom: 76px;
+    width: auto;
+    height: 55vh;
+    border-radius: 16px 16px 0 0;
+  }
+
+  .ai-panel.minimized {
+    height: auto;
+  }
+}
+
+/* ---------- 5차시 비교 페이지 ---------- */
+.ai-result-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.ai-result-item {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 14px 16px;
+  border-radius: 12px;
+  background: #f5f3ff;
+  border: 1px solid #ddd6fe;
+}
+
+.ai-result-reason {
+  margin: 0;
+  font-size: 15px;
+  line-height: 1.5;
+  color: #475569;
+}
+
+.notice-box.info {
+  background: #eff6ff;
+  border-color: #bfdbfe;
+  color: #1e3a8a;
+}
+
+.compare-list {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  margin-top: 16px;
+}
+
+.compare-item {
+  padding: 16px;
+  border: 1px solid #e2e8f0;
+  border-radius: 14px;
+  background: #ffffff;
+}
+
+.compare-sides {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin: 10px 0 12px;
+}
+
+.compare-side {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 12px 14px;
+  border-radius: 10px;
+}
+
+.compare-side.mine {
+  background: #eff6ff;
+}
+
+.compare-side.ai {
+  background: #f5f3ff;
+}
+
+.compare-summary {
+  margin: 6px 0 12px;
+  font-size: 15px;
+  color: #475569;
+}
+
+.segmented {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.seg-btn {
+  min-height: 44px;
+  padding: 8px 18px;
+  font-size: 16px;
+  border: 1px solid #cbd5e1;
+  border-radius: 10px;
+  background: #ffffff;
+  cursor: pointer;
+}
+
+.seg-btn.selected {
+  border-color: var(--primary);
+  background: var(--primary);
+  color: #ffffff;
+  font-weight: 700;
+}
+
+.seg-btn:disabled {
+  cursor: default;
+  opacity: 0.85;
+}
+
+@media (max-width: 640px) {
+  .ai-result-grid,
+  .compare-sides {
+    grid-template-columns: 1fr;
+  }
+}
+
+.text-input {
+  width: 100%;
+  min-height: 48px;
+  padding: 10px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  font: inherit;
+  font-size: 16px;
+  background: var(--surface);
+  color: var(--text);
+  margin-bottom: 12px;
+}
+
+.text-input:focus {
+  outline: 2px solid var(--primary);
+  outline-offset: 1px;
+}

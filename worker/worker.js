@@ -7,6 +7,9 @@
  * 환경 변수
  *   DB              D1 바인딩
  *   ALLOWED_ORIGIN  허용할 실험실 주소 (쉼표로 여러 개)
+ *   API_KEY         OpenAI API 키 (Secret. 저장소에 쓰지 않는다)
+ *   AI_MODEL        사용할 모델 이름 (기본 gpt-5.4-mini)
+ *   DAILY_AI_LIMIT  하루 전체 AI 요청 최대 횟수 (기본 500)
  */
 import { calculatePH, ACIDS, TITRANT_CONCS } from '../js/chem.js';
 
@@ -18,8 +21,18 @@ export const LIMITS = {
   maxBodyBytes: 256 * 1024,
   maxPointsPerRun: 2000,
   maxEventsPerSync: 300,
-  maxPracticeRounds: 3
+  maxPracticeRounds: 3,
+  aiPerMinute: 6,
+  aiDailyDefault: 500,
+  aiHistory: 12,
+  aiMaxChars: 600
 };
+
+// AI를 부를 수 없는 페이지 (4차시, 평가)
+export const AI_LOCKED_PAGES = new Set(['9', '10', '11', '12', '13', 'E0', 'E1', 'E2', 'E3', 'E4']);
+const QUESTION_PAGES = new Set(['1', '2', '3', '4', '5', '6', '7', '8', '18']);
+const COMPARE_PAGES = new Set(['14', '15', '16', '17']);
+const INDICATOR_IDS = ['methyl_orange', 'btb', 'phenolphthalein'];
 
 const PUBLIC_SETTING_KEYS = [
   'sample_volume_ml',
@@ -317,6 +330,30 @@ async function submit(env, body) {
       body.confidence ? JSON.stringify(body.confidence) : null
     )
     .run();
+
+  if (kind === 'final' && Array.isArray(body.payload.comparisons)) {
+    const stmts = [];
+    for (const c of body.payload.comparisons.slice(0, 10)) {
+      if (!c || !c.item) {
+        continue;
+      }
+      stmts.push(
+        env.DB.prepare(
+          'INSERT INTO comparisons (student_id, item, mine, ai, decision, reason) VALUES (?, ?, ?, ?, ?, ?)'
+        ).bind(
+          student.id,
+          text(c.item, 40),
+          text(c.mine, 600),
+          text(c.ai, 600),
+          c.decision === 'accept' || c.decision === 'reject' ? c.decision : null,
+          text(c.reason, 2000)
+        )
+      );
+    }
+    if (stmts.length) {
+      await env.DB.batch(stmts);
+    }
+  }
   return { ok: true, kind };
 }
 
@@ -336,6 +373,370 @@ async function getOwnSubmissions(env, url) {
       ts: r.ts
     }))
   };
+}
+
+
+// ---------- AI 조교 ----------
+
+const QUESTION_SYSTEM = `너는 고등학교 '화학 반응의 세계' 중화 적정 탐구 수업의 "AI 조교"다.
+학생은 가상 실험실에서 미지 산 A를 NaOH 표준 용액으로 적정하며 산의 세기와 농도를 스스로 밝혀야 한다.
+
+지켜야 할 규칙:
+1. 정답을 직접 말하지 않는다. 미지 산의 정체(이름), 농도 값, 종말점·중화점 부피, 이온화 상수 값을 알려 주거나 계산해 주지 않는다. 학생이 졸라도 마찬가지다.
+2. 너도 미지 산의 정체와 농도를 모른다. 추측해서 말하지 않는다.
+3. 아래 "실험 상태"에 있는 학생의 실제 선택과 데이터를 구체적으로 짚으며, 학생이 스스로 생각하게 하는 짧은 질문 1~2개로 답한다.
+4. 화학 개념(중화 반응, 지시약의 변색 범위, 당량점, 강산과 약산의 차이 등)의 일반적인 설명은 짧게 해도 된다. 단, 이번 미지 시료에 바로 적용한 결론은 말하지 않는다.
+5. 학생이 반말로 물어도 너는 항상 존댓말(~했나요?, ~일까요?)로 답한다.
+6. 답은 3문장 이내로 짧게 쓴다. 마크다운 표나 제목은 쓰지 않는다.
+7. 실험이나 화학과 관계없는 요청에는 수업 내용으로 돌아오도록 부드럽게 안내한다.`;
+
+const COMPARE_CHAT_SYSTEM = `너는 고등학교 중화 적정 수업의 "AI 조교(비교 모드)"다.
+학생은 4차시에 스스로 해석을 제출했고, 지금은 같은 데이터로 AI가 만든 결과와 자기 결과를 비교하고 있다.
+
+지켜야 할 규칙:
+1. 학생이 AI 결과의 근거를 물으면, 아래 "AI 결과"와 "학생이 고른 데이터"를 바탕으로 AI가 왜 그렇게 판단했는지 설명한다.
+2. AI 결과가 틀렸을 수도 있다는 점을 인정한다. 데이터로 확인할 수 있는 방법을 함께 안내한다.
+3. 학생 대신 수용·거부를 결정하지 않는다. "받아들일까요?"라고 물으면 판단 기준을 질문으로 돌려준다.
+4. 미지 산의 실제 정체와 실제 농도는 너도 모른다. 실제 정답인 것처럼 말하지 않는다.
+5. 항상 존댓말로, 4문장 이내로 답한다. 마크다운 표나 제목은 쓰지 않는다.`;
+
+const COMPARE_RESULT_SYSTEM = `너는 중화 적정 데이터를 해석하는 AI다. 학생이 측정한 "NaOH 부피–pH" 표만 보고 해석한다.
+조건: 25 °C, 미지의 1가 산 시료를 NaOH 표준 용액으로 적정했다. 산의 정체와 농도는 알려 주지 않는다.
+반드시 아래 JSON 객체 하나만 출력한다. 숫자는 숫자형으로, 설명은 고등학생이 읽을 수 있는 한국어 1~2문장으로 쓴다.
+{
+  "equivalence_volume_ml": 숫자,
+  "equivalence_ph": 숫자,
+  "equivalence_reason": "문자열",
+  "half_equivalence_volume_ml": 숫자,
+  "half_equivalence_ph": 숫자,
+  "acid_strength": "strong" 또는 "weak",
+  "acid_strength_reason": "문자열",
+  "concentration_m": 숫자,
+  "concentration_process": "문자열",
+  "recommended_indicator": "methyl_orange" 또는 "btb" 또는 "phenolphthalein",
+  "recommended_indicator_reason": "문자열"
+}`;
+
+function dayStartIso() {
+  const d = new Date();
+  d.setUTCHours(0, 0, 0, 0);
+  return d.toISOString();
+}
+
+async function checkAiAllowed(env, studentId) {
+  const settings = await getSettings(env);
+  if (!settings.ai_enabled) {
+    throw new HttpError(403, '선생님이 AI 조교를 잠시 꺼 두었어요.');
+  }
+  if (!env.API_KEY) {
+    throw new HttpError(503, 'AI 조교가 아직 준비되지 않았어요. (API 키 없음)');
+  }
+  const minuteAgo = new Date(Date.now() - 60 * 1000).toISOString();
+  const recent = await env.DB.prepare(
+    "SELECT COUNT(*) AS n FROM chats WHERE student_id = ? AND role = 'user' AND ts >= ?"
+  )
+    .bind(studentId, minuteAgo)
+    .first();
+  if (recent.n >= LIMITS.aiPerMinute) {
+    throw new HttpError(429, '잠깐 생각해 보고 다시 물어봐요.');
+  }
+  const limit = Number(env.DAILY_AI_LIMIT) > 0 ? Number(env.DAILY_AI_LIMIT) : LIMITS.aiDailyDefault;
+  const since = dayStartIso();
+  const day = await env.DB.prepare(
+    `SELECT (SELECT COUNT(*) FROM chats WHERE role = 'user' AND ts >= ?) +
+            (SELECT COUNT(*) FROM ai_results WHERE ts >= ?) AS n`
+  )
+    .bind(since, since)
+    .first();
+  if (day.n >= limit) {
+    throw new HttpError(429, '오늘 AI 조교 사용량을 모두 썼어요. 선생님께 알려 주세요.');
+  }
+  return settings;
+}
+
+function roundNum(v, digits) {
+  const n = Number(v);
+  if (!Number.isFinite(n)) {
+    return null;
+  }
+  const f = 10 ** digits;
+  return Math.round(n * f) / f;
+}
+
+function cleanPoints(points, max = 80) {
+  if (!Array.isArray(points)) {
+    return [];
+  }
+  const out = [];
+  for (const pt of points) {
+    const v = roundNum(pt?.volumeMl ?? pt?.[0], 2);
+    const ph = roundNum(pt?.ph ?? pt?.[1], 2);
+    if (v !== null && ph !== null) {
+      out.push([v, ph]);
+    }
+  }
+  // 너무 길면 앞부분을 줄이고 최근 기록을 남긴다.
+  return out.length > max ? out.slice(out.length - max) : out;
+}
+
+/**
+ * 학생 화면이 보낸 실험 상태에서 허용된 항목만 남긴다 (AGENTS.md 5-2).
+ * 미지 시료 정보는 처음부터 받지도 보내지도 않는다.
+ */
+export function sanitizeContext(ctx) {
+  const c = ctx && typeof ctx === 'object' ? ctx : {};
+  const pick = (v, max = 400) => (v === null || v === undefined ? null : String(v).slice(0, max));
+  const out = {
+    round: Number.isInteger(c.round) ? c.round : null,
+    titrant_conc_m: roundNum(c.titrantConc, 3),
+    indicator: INDICATOR_IDS.includes(c.indicator) || c.indicator === 'none' ? c.indicator : null,
+    titrant_reason: pick(c.titrantReason),
+    indicator_reason: pick(c.indicatorReason),
+    marked_endpoint_ml: roundNum(c.endpointVolume, 2),
+    points_volume_ph: cleanPoints(c.points),
+    completed_rounds: Array.isArray(c.completedRounds)
+      ? c.completedRounds.slice(0, 3).map((r) => ({
+          round: Number.isInteger(r?.round) ? r.round : null,
+          titrant_conc_m: roundNum(r?.titrantConc, 3),
+          indicator: INDICATOR_IDS.includes(r?.indicator) || r?.indicator === 'none' ? r.indicator : null,
+          marked_endpoint_ml: roundNum(r?.endpointVolume, 2)
+        }))
+      : [],
+    trusted_round: Number.isInteger(c.trustedRound) ? c.trustedRound : null
+  };
+  return out;
+}
+
+function cleanHistory(messages) {
+  if (!Array.isArray(messages)) {
+    return [];
+  }
+  return messages
+    .filter((m) => m && (m.role === 'user' || m.role === 'assistant') && typeof m.content === 'string')
+    .slice(-LIMITS.aiHistory)
+    .map((m) => ({ role: m.role, content: m.content.slice(0, LIMITS.aiMaxChars) }));
+}
+
+async function callOpenAI(env, messages, { json = false, maxTokens = 1200 } = {}) {
+  const model = env.AI_MODEL || 'gpt-5.4-mini';
+  const base = { model, messages, max_completion_tokens: maxTokens };
+  if (json) {
+    base.response_format = { type: 'json_object' };
+  }
+  const attempt = async (body) =>
+    fetch('https://api.openai.com/v1/chat/completions', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${env.API_KEY}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify(body)
+    });
+
+  // 추론 모델이면 생각하는 양을 줄여 답이 빨리 나오게 한다. 지원하지 않는 모델이면 빼고 다시 보낸다.
+  let res = await attempt({ ...base, reasoning_effort: env.AI_REASONING_EFFORT || 'low' });
+  if (res.status === 400) {
+    const errText = await res.text();
+    if (/reasoning_effort|reasoning/i.test(errText)) {
+      res = await attempt(base);
+    } else {
+      console.error('OpenAI 400', errText.slice(0, 500));
+      throw new HttpError(502, 'AI 조교 요청 형식에 문제가 있어요. 선생님께 알려 주세요.');
+    }
+  }
+  if (res.status === 401) {
+    throw new HttpError(502, 'AI 조교 키가 올바르지 않거나 만료되었어요. 선생님께 알려 주세요.');
+  }
+  if (res.status === 429) {
+    throw new HttpError(502, 'AI 조교가 지금 바빠요(사용 한도). 잠시 뒤 다시 시도해 주세요.');
+  }
+  if (!res.ok) {
+    console.error('OpenAI error', res.status, (await res.text()).slice(0, 500));
+    throw new HttpError(502, 'AI 조교와 연결하지 못했어요. 잠시 뒤 다시 시도해 주세요.');
+  }
+  const data = await res.json();
+  const content = data?.choices?.[0]?.message?.content;
+  if (!content || !String(content).trim()) {
+    throw new HttpError(502, 'AI 조교가 답을 만들지 못했어요. 다시 물어봐 주세요.');
+  }
+  return String(content).trim();
+}
+
+async function getAiResultRow(env, studentId) {
+  return env.DB.prepare('SELECT payload_json, ts FROM ai_results WHERE student_id = ? ORDER BY id DESC LIMIT 1')
+    .bind(studentId)
+    .first();
+}
+
+async function getInterpretation(env, studentId) {
+  const row = await env.DB.prepare(
+    "SELECT payload_json FROM submissions WHERE student_id = ? AND kind = 'interpretation'"
+  )
+    .bind(studentId)
+    .first();
+  return row ? JSON.parse(row.payload_json) : null;
+}
+
+/** 13번 제출본에서 학생이 고른 점(부피–pH)을 서버 기록으로 찾는다. */
+async function getSubmittedPoints(env, studentId, interp) {
+  const round = Number(interp?.selectedRound);
+  const seqs = Array.isArray(interp?.selectedPointSeqs) ? interp.selectedPointSeqs.map(Number) : [];
+  if (!Number.isInteger(round) || !seqs.length) {
+    return { run: null, points: [] };
+  }
+  const run = await env.DB.prepare(
+    "SELECT id, titrant_conc, indicator FROM runs WHERE student_id = ? AND mode = 'practice' AND round = ?"
+  )
+    .bind(studentId, round)
+    .first();
+  if (!run) {
+    return { run: null, points: [] };
+  }
+  const { results } = await env.DB.prepare('SELECT seq, volume_ml, ph FROM run_points WHERE run_id = ? ORDER BY volume_ml, seq')
+    .bind(run.id)
+    .all();
+  const set = new Set(seqs);
+  const points = results.filter((r) => set.has(r.seq)).map((r) => ({ volumeMl: r.volume_ml, ph: r.ph }));
+  return { run, points };
+}
+
+function normalizeAiResult(raw) {
+  const num = (v, d = 3) => roundNum(v, d);
+  const str = (v) => (v === null || v === undefined ? '' : String(v).slice(0, 600));
+  return {
+    equivalence_volume_ml: num(raw.equivalence_volume_ml, 2),
+    equivalence_ph: num(raw.equivalence_ph, 2),
+    equivalence_reason: str(raw.equivalence_reason),
+    half_equivalence_volume_ml: num(raw.half_equivalence_volume_ml, 2),
+    half_equivalence_ph: num(raw.half_equivalence_ph, 2),
+    acid_strength: raw.acid_strength === 'strong' ? 'strong' : raw.acid_strength === 'weak' ? 'weak' : null,
+    acid_strength_reason: str(raw.acid_strength_reason),
+    concentration_m: num(raw.concentration_m, 4),
+    concentration_process: str(raw.concentration_process),
+    recommended_indicator: INDICATOR_IDS.includes(raw.recommended_indicator) ? raw.recommended_indicator : null,
+    recommended_indicator_reason: str(raw.recommended_indicator_reason)
+  };
+}
+
+async function aiCompare(env, body) {
+  const student = await requireStudent(env, body.student_id);
+  const interp = await getInterpretation(env, student.id);
+  if (!interp) {
+    throw new HttpError(403, '4차시 해석(13번)을 먼저 제출해야 AI 결과를 받을 수 있어요.');
+  }
+  const existing = await getAiResultRow(env, student.id);
+  if (existing) {
+    // 한 번 받은 AI 결과는 바꾸지 않는다 (비교 활동의 기준이 흔들리지 않게).
+    return { result: JSON.parse(existing.payload_json), ts: existing.ts, cached: true };
+  }
+
+  const settings = await checkAiAllowed(env, student.id);
+  const { run, points } = await getSubmittedPoints(env, student.id, interp);
+  if (!run || points.length < 5) {
+    throw new HttpError(409, '서버에서 고른 데이터를 찾지 못했어요. 잠시 뒤 다시 시도해 주세요.');
+  }
+
+  const userMsg = [
+    `미지 산 시료 부피: ${settings.sample_volume_ml} mL`,
+    `NaOH 표준 용액 농도: ${run.titrant_conc} M`,
+    '학생이 고른 측정값 (NaOH 부피 mL, pH):',
+    ...points.map((p) => `${p.volumeMl}, ${p.ph}`)
+  ].join('\n');
+
+  const content = await callOpenAI(
+    env,
+    [
+      { role: 'system', content: COMPARE_RESULT_SYSTEM },
+      { role: 'user', content: userMsg }
+    ],
+    { json: true, maxTokens: 2500 }
+  );
+
+  let parsed;
+  try {
+    parsed = JSON.parse(content.replace(/^```(json)?|```$/g, '').trim());
+  } catch {
+    throw new HttpError(502, 'AI 결과 형식이 올바르지 않아요. 다시 시도해 주세요.');
+  }
+  const result = { ...normalizeAiResult(parsed), titrant_conc_m: run.titrant_conc, point_count: points.length };
+
+  await env.DB.prepare('INSERT INTO ai_results (student_id, payload_json) VALUES (?, ?)')
+    .bind(student.id, JSON.stringify(result))
+    .run();
+  return { result, cached: false };
+}
+
+async function getOwnAiResult(env, url) {
+  const student = await requireStudent(env, url.searchParams.get('student_id'));
+  const row = await getAiResultRow(env, student.id);
+  return { result: row ? JSON.parse(row.payload_json) : null, ts: row ? row.ts : null };
+}
+
+async function aiChat(env, body) {
+  const student = await requireStudent(env, body.student_id);
+  const page = String(body.page ?? '');
+  if (AI_LOCKED_PAGES.has(page)) {
+    throw new HttpError(403, '지금은 AI 없이 스스로 해 보는 시간이에요');
+  }
+  let mode;
+  if (QUESTION_PAGES.has(page)) {
+    mode = 'question';
+  } else if (COMPARE_PAGES.has(page)) {
+    mode = 'compare';
+  } else {
+    throw new HttpError(400, '페이지 정보가 올바르지 않아요.');
+  }
+
+  const history = cleanHistory(body.messages);
+  const last = history[history.length - 1];
+  if (!last || last.role !== 'user' || !last.content.trim()) {
+    throw new HttpError(400, '질문을 입력해 주세요.');
+  }
+
+  let systemExtra;
+  if (mode === 'compare') {
+    const interp = await getInterpretation(env, student.id);
+    if (!interp) {
+      throw new HttpError(403, '4차시 해석(13번)을 먼저 제출해야 비교 모드를 쓸 수 있어요.');
+    }
+    const aiRow = await getAiResultRow(env, student.id);
+    const { points } = await getSubmittedPoints(env, student.id, interp);
+    const mine = interp.interpretation || {};
+    systemExtra = [
+      '[학생이 고른 데이터 (NaOH 부피 mL, pH)]',
+      points.map((p) => `${p.volumeMl}, ${p.ph}`).join(' / ') || '(없음)',
+      '[학생의 4차시 해석]',
+      JSON.stringify({
+        equivalence_point: interp.graph?.eqPoint || null,
+        half_equivalence_point: interp.graph?.halfEqPoint || null,
+        acid_strength: mine.acidStrength,
+        acid_strength_reason: mine.acidStrengthReason,
+        concentration_m: mine.concentrationM,
+        concentration_process: mine.concentrationProcess,
+        recommended_indicator: mine.recommendedIndicator,
+        recommended_indicator_reason: mine.recommendedIndicatorReason
+      }),
+      '[AI 결과]',
+      aiRow ? aiRow.payload_json : '(아직 받지 않음)'
+    ].join('\n');
+  } else {
+    const ctx = sanitizeContext(body.context);
+    systemExtra = `[실험 상태]\n현재 페이지: ${page}번\n${JSON.stringify(ctx)}`;
+  }
+
+  await checkAiAllowed(env, student.id);
+
+  // 질문을 먼저 기록해 두면 1분 6회 제한이 동시에 보낸 요청에도 적용된다.
+  await env.DB.prepare('INSERT INTO chats (student_id, page, mode, role, content) VALUES (?, ?, ?, ?, ?)')
+    .bind(student.id, page, mode, 'user', last.content)
+    .run();
+
+  const reply = await callOpenAI(env, [
+    { role: 'system', content: `${mode === 'compare' ? COMPARE_CHAT_SYSTEM : QUESTION_SYSTEM}\n\n${systemExtra}` },
+    ...history
+  ]);
+
+  await env.DB.prepare('INSERT INTO chats (student_id, page, mode, role, content) VALUES (?, ?, ?, ?, ?)')
+    .bind(student.id, page, mode, 'assistant', reply)
+    .run();
+  return { reply, mode };
 }
 
 // ---------- 교사 API (프로토타입: 로그인 없음) ----------
@@ -445,6 +846,16 @@ async function route(request, env, url) {
   }
   if (method === 'GET' && pathname === '/api/student/submissions') {
     return getOwnSubmissions(env, url);
+  }
+
+  if (method === 'POST' && pathname === '/api/ai/chat') {
+    return aiChat(env, await readJson(request));
+  }
+  if (method === 'POST' && pathname === '/api/ai/compare') {
+    return aiCompare(env, await readJson(request));
+  }
+  if (method === 'GET' && pathname === '/api/student/ai-result') {
+    return getOwnAiResult(env, url);
   }
 
   if (method === 'GET' && pathname === '/api/teacher/settings') {

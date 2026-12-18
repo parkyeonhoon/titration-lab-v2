@@ -48,6 +48,9 @@ export const api = {
   sync: (payload, opts) => request('POST', '/api/student/sync', payload, opts),
   submit: (payload) => request('POST', '/api/student/submit', payload),
   submissions: (studentId) => request('GET', `/api/student/submissions?student_id=${studentId}`),
+  aiChat: (payload) => request('POST', '/api/ai/chat', payload),
+  aiCompare: (studentId) => request('POST', '/api/ai/compare', { student_id: studentId }),
+  aiResult: (studentId) => request('GET', `/api/student/ai-result?student_id=${studentId}`),
 
   teacherSettings: () => request('GET', '/api/teacher/settings'),
   updateTeacherSettings: (patch) => request('PUT', '/api/teacher/settings', patch),

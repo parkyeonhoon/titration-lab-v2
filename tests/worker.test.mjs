@@ -165,3 +165,204 @@ test('모든 기록 지우기는 확인 문구가 있어야 한다', async () =>
   const n = env.DB.raw.prepare('SELECT COUNT(*) AS n FROM students').get();
   assert.equal(n.n, 0);
 });
+
+// ---------- AI 조교 (OpenAI는 가짜 응답으로 대신한다) ----------
+
+function mockOpenAI(replyFor) {
+  const calls = [];
+  const original = globalThis.fetch;
+  globalThis.fetch = async (url, init) => {
+    if (String(url).startsWith('https://api.openai.com/')) {
+      const body = JSON.parse(init.body);
+      calls.push(body);
+      const content = replyFor(body);
+      return new Response(JSON.stringify({ choices: [{ message: { content } }] }), { status: 200 });
+    }
+    return original(url, init);
+  };
+  return { calls, restore: () => { globalThis.fetch = original; } };
+}
+
+function aiEnv() {
+  const env = makeEnv();
+  env.API_KEY = 'test-key';
+  return env;
+}
+
+const SAMPLE_CONTEXT = {
+  round: 1,
+  titrantConc: 0.1,
+  indicator: 'phenolphthalein',
+  titrantReason: '중간 농도',
+  points: [{ volumeMl: 0, ph: 2.88 }, { volumeMl: 5, ph: 4.27 }],
+  unknownAcid: 'acetic', // 화면이 실수로 보내도 걸러져야 한다
+  unknownConc: 0.137
+};
+
+test('잠금 페이지(4차시, 평가)에서 온 AI 요청은 거절하고 AI를 부르지 않는다', async () => {
+  const env = aiEnv();
+  const id = await register(env);
+  const mock = mockOpenAI(() => '질문');
+  try {
+    for (const page of ['9', '10', '13', 'E2']) {
+      const r = await call(env, 'POST', '/api/ai/chat', {
+        student_id: id, page, messages: [{ role: 'user', content: '답 알려줘' }], context: SAMPLE_CONTEXT
+      });
+      assert.equal(r.status, 403, `${page}번은 잠금`);
+    }
+    assert.equal(mock.calls.length, 0);
+  } finally {
+    mock.restore();
+  }
+});
+
+test('AI에게 미지 시료의 정체와 농도를 보내지 않는다', async () => {
+  const env = aiEnv();
+  await call(env, 'PUT', '/api/teacher/settings', { unknown_acid: 'formic', unknown_conc: 0.137 });
+  const id = await register(env);
+  const mock = mockOpenAI(() => '처음 pH와 지금 pH를 비교해 보았나요?');
+  try {
+    const r = await call(env, 'POST', '/api/ai/chat', {
+      student_id: id, page: '6', messages: [{ role: 'user', content: '이거 무슨 산이야?' }], context: SAMPLE_CONTEXT
+    });
+    assert.equal(r.status, 200);
+    assert.equal(r.data.mode, 'question');
+    const sent = JSON.stringify(mock.calls[0]);
+    for (const word of ['formic', 'acetic', '0.137', '폼산', '아세트산', 'test-key']) {
+      assert.ok(!sent.includes(word), `${word}가 AI 요청에 있으면 안 됨`);
+    }
+    assert.ok(mock.calls[0].max_completion_tokens > 0);
+  } finally {
+    mock.restore();
+  }
+});
+
+test('AI에게는 최근 12개 메시지만 보낸다', async () => {
+  const env = aiEnv();
+  const id = await register(env);
+  const mock = mockOpenAI(() => '답');
+  try {
+    const messages = [];
+    for (let i = 0; i < 20; i += 1) {
+      messages.push({ role: i % 2 ? 'assistant' : 'user', content: `m${i}` });
+    }
+    messages.push({ role: 'user', content: '마지막 질문' });
+    await call(env, 'POST', '/api/ai/chat', { student_id: id, page: '6', messages, context: {} });
+    const nonSystem = mock.calls[0].messages.filter((m) => m.role !== 'system');
+    assert.equal(nonSystem.length, 12);
+    assert.equal(nonSystem[nonSystem.length - 1].content, '마지막 질문');
+  } finally {
+    mock.restore();
+  }
+});
+
+test('이름표 하나당 1분에 6번까지만 물을 수 있다', async () => {
+  const env = aiEnv();
+  const id = await register(env);
+  const mock = mockOpenAI(() => '답');
+  try {
+    const ask = () => call(env, 'POST', '/api/ai/chat', {
+      student_id: id, page: '6', messages: [{ role: 'user', content: '질문' }], context: {}
+    });
+    for (let i = 0; i < 6; i += 1) {
+      assert.equal((await ask()).status, 200);
+    }
+    const seventh = await ask();
+    assert.equal(seventh.status, 429);
+    assert.match(seventh.data.error, /잠깐 생각해 보고/);
+  } finally {
+    mock.restore();
+  }
+});
+
+test('교사가 AI를 끄면 질문 모드도 거절한다', async () => {
+  const env = aiEnv();
+  await call(env, 'PUT', '/api/teacher/settings', { ai_enabled: false });
+  const id = await register(env);
+  const r = await call(env, 'POST', '/api/ai/chat', {
+    student_id: id, page: '6', messages: [{ role: 'user', content: '질문' }], context: {}
+  });
+  assert.equal(r.status, 403);
+});
+
+test('하루 전체 사용량을 넘으면 거절한다', async () => {
+  const env = aiEnv();
+  env.DAILY_AI_LIMIT = '2';
+  const a = await register(env, 1, 1);
+  const b = await register(env, 1, 2);
+  const mock = mockOpenAI(() => '답');
+  try {
+    const ask = (sid) => call(env, 'POST', '/api/ai/chat', {
+      student_id: sid, page: '6', messages: [{ role: 'user', content: '질문' }], context: {}
+    });
+    assert.equal((await ask(a)).status, 200);
+    assert.equal((await ask(b)).status, 200);
+    assert.equal((await ask(a)).status, 429);
+  } finally {
+    mock.restore();
+  }
+});
+
+test('비교 모드는 13번 제출 후에만 쓰고, AI 결과는 한 번 만들면 그대로 유지한다', async () => {
+  const env = aiEnv();
+  const id = await register(env);
+  const mock = mockOpenAI((body) => (body.response_format ? JSON.stringify({
+    equivalence_volume_ml: 20.0, equivalence_ph: 8.7, equivalence_reason: 'pH가 급격히 변함',
+    half_equivalence_volume_ml: 10.0, half_equivalence_ph: 4.75,
+    acid_strength: 'weak', acid_strength_reason: '처음 pH가 높음',
+    concentration_m: 0.1, concentration_process: '0.1×20/20',
+    recommended_indicator: 'phenolphthalein', recommended_indicator_reason: '변색 범위'
+  }) : '근거 설명'));
+  try {
+    const early = await call(env, 'POST', '/api/ai/compare', { student_id: id });
+    assert.equal(early.status, 403);
+    const earlyChat = await call(env, 'POST', '/api/ai/chat', {
+      student_id: id, page: '15', messages: [{ role: 'user', content: '왜?' }]
+    });
+    assert.equal(earlyChat.status, 403);
+
+    const points = [0, 5, 10, 15, 19, 20, 21, 25].map((v, i) => ({ seq: i, volumeMl: v, ph: 3 + i }));
+    await call(env, 'POST', '/api/student/sync', {
+      student_id: id,
+      runs: [{ mode: 'practice', round: 1, titrantConc: 0.1, indicator: 'btb', points }],
+      events: []
+    });
+    await call(env, 'POST', '/api/student/submit', {
+      student_id: id, kind: 'interpretation',
+      payload: { selectedRound: 1, selectedPointSeqs: [0, 1, 2, 3, 4, 5], interpretation: { acidStrength: 'weak' } }
+    });
+
+    const first = await call(env, 'POST', '/api/ai/compare', { student_id: id });
+    assert.equal(first.status, 200);
+    assert.equal(first.data.result.acid_strength, 'weak');
+    assert.equal(first.data.result.point_count, 6, '학생이 고른 점만 보낸다');
+    const sentPoints = mock.calls[0].messages[1].content;
+    assert.ok(!sentPoints.includes('25, '), '고르지 않은 점은 보내지 않는다');
+
+    const again = await call(env, 'POST', '/api/ai/compare', { student_id: id });
+    assert.equal(again.data.cached, true);
+    assert.equal(mock.calls.length, 1, '두 번째에는 AI를 다시 부르지 않는다');
+
+    const chat = await call(env, 'POST', '/api/ai/chat', {
+      student_id: id, page: '15', messages: [{ role: 'user', content: '왜 약산이야?' }]
+    });
+    assert.equal(chat.status, 200);
+    assert.equal(chat.data.mode, 'compare');
+  } finally {
+    mock.restore();
+  }
+});
+
+test('17번 최종 제출 때 비교 활동(수용·거부)이 함께 저장된다', async () => {
+  const env = aiEnv();
+  const id = await register(env);
+  await call(env, 'POST', '/api/student/submit', { student_id: id, kind: 'interpretation', payload: { a: 1 } });
+  const r = await call(env, 'POST', '/api/student/submit', {
+    student_id: id, kind: 'final',
+    payload: { comparisons: [{ item: 'strength', mine: '약산', ai: '약산', decision: 'accept', reason: '같음' }] }
+  });
+  assert.equal(r.status, 200);
+  const rows = env.DB.raw.prepare('SELECT * FROM comparisons').all();
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].decision, 'accept');
+});

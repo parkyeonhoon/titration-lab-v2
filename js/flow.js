@@ -54,6 +54,8 @@ export function createInitialState() {
     trustedReason: '',
     stage4: createInitialStage4(),
     stage4Submission: null,
+    stage5: createInitialStage5(),
+    finalSubmission: null,
     events: []
   };
 }
@@ -298,4 +300,138 @@ export function submitStage4(state, submittedAt = new Date().toISOString()) {
   };
 
   return { ok: true, submission: state.stage4Submission };
+}
+
+// ---------- 5차시 (비교 모드) ----------
+
+export const COMPARE_ITEMS = [
+  { id: 'equivalence', label: '중화점 부피' },
+  { id: 'strength', label: '산의 세기' },
+  { id: 'concentration', label: '미지 산의 농도' },
+  { id: 'indicator', label: '적절한 지시약' }
+];
+
+export function createInitialStage5() {
+  return {
+    aiResult: null,
+    aiResultTs: null,
+    differences: {},
+    decisions: {},
+    final: {
+      acidStrength: null,
+      acidStrengthReason: '',
+      concentrationM: '',
+      concentrationReason: '',
+      indicator: null,
+      indicatorReason: '',
+      reflection: ''
+    }
+  };
+}
+
+export function isFinalLocked(state) {
+  return Boolean(state && state.finalSubmission && state.finalSubmission.locked);
+}
+
+/**
+ * 항목별 "내 결과"와 "AI 결과"를 화면에 보여 줄 값으로 만든다.
+ * 내 결과는 13번 제출본(바뀌지 않는 원본)에서만 가져온다.
+ * @returns {Array<{ id: string, label: string, mine: any, ai: any, mineText: string, aiText: string }>}
+ */
+export function buildComparisonRows(state, indicatorNames = {}) {
+  const sub = state?.stage4Submission?.payload || {};
+  const interp = sub.interpretation || {};
+  const ai = state?.stage5?.aiResult || {};
+  const strengthText = (v) => (v === 'strong' ? '강산' : v === 'weak' ? '약산' : '—');
+  const numText = (v, unit, digits) => {
+    const n = Number(v);
+    return v === null || v === undefined || v === '' || !Number.isFinite(n) ? '—' : `${n.toFixed(digits)} ${unit}`;
+  };
+  const indText = (v) => indicatorNames[v] || '—';
+  const mineEq = sub.graph?.eqPoint?.volumeMl ?? null;
+
+  return [
+    { id: 'equivalence', label: '중화점 부피', mine: mineEq, ai: ai.equivalence_volume_ml ?? null,
+      mineText: numText(mineEq, 'mL', 2), aiText: numText(ai.equivalence_volume_ml, 'mL', 2) },
+    { id: 'strength', label: '산의 세기', mine: interp.acidStrength ?? null, ai: ai.acid_strength ?? null,
+      mineText: strengthText(interp.acidStrength), aiText: strengthText(ai.acid_strength) },
+    { id: 'concentration', label: '미지 산의 농도', mine: interp.concentrationM ?? null, ai: ai.concentration_m ?? null,
+      mineText: numText(interp.concentrationM, 'M', 3), aiText: numText(ai.concentration_m, 'M', 3) },
+    { id: 'indicator', label: '적절한 지시약', mine: interp.recommendedIndicator ?? null, ai: ai.recommended_indicator ?? null,
+      mineText: indText(interp.recommendedIndicator), aiText: indText(ai.recommended_indicator) }
+  ];
+}
+
+export function validateDifferences(state) {
+  const diffs = state?.stage5?.differences || {};
+  const missing = COMPARE_ITEMS.filter((it) => diffs[it.id] !== 'same' && diffs[it.id] !== 'different');
+  return missing.length
+    ? { valid: false, reason: `모든 항목에서 같은지 다른지 골라 주세요. (남은 항목: ${missing.map((m) => m.label).join(', ')})` }
+    : { valid: true, reason: '' };
+}
+
+export function validateDecisions(state) {
+  const decisions = state?.stage5?.decisions || {};
+  for (const it of COMPARE_ITEMS) {
+    const d = decisions[it.id];
+    if (!d || (d.decision !== 'accept' && d.decision !== 'reject')) {
+      return { valid: false, reason: `'${it.label}'에서 받아들일지 말지 골라 주세요.` };
+    }
+    if (!String(d.reason || '').trim()) {
+      return { valid: false, reason: `'${it.label}' 결정의 근거를 적어 주세요.` };
+    }
+  }
+  return { valid: true, reason: '' };
+}
+
+export function validateFinal(state) {
+  const f = state?.stage5?.final || {};
+  if (!f.acidStrength || !String(f.acidStrengthReason || '').trim()) {
+    return { valid: false, reason: '최종 산의 세기와 근거를 적어 주세요.' };
+  }
+  const conc = parseStrictNumber(f.concentrationM);
+  if (!conc.valid || conc.value <= 0) {
+    return { valid: false, reason: '최종 농도 값(M)을 0보다 큰 숫자로 적어 주세요.' };
+  }
+  if (!String(f.concentrationReason || '').trim()) {
+    return { valid: false, reason: '최종 농도의 근거를 적어 주세요.' };
+  }
+  if (!f.indicator || !String(f.indicatorReason || '').trim()) {
+    return { valid: false, reason: '최종 지시약과 근거를 적어 주세요.' };
+  }
+  if (!String(f.reflection || '').trim()) {
+    return { valid: false, reason: '한 줄 성찰을 적어 주세요.' };
+  }
+  return { valid: true, reason: '' };
+}
+
+/** 17번 최종 제출. 13번 제출본은 건드리지 않고 따로 잠근다. */
+export function submitFinal(state, indicatorNames = {}, submittedAt = new Date().toISOString()) {
+  if (!isStage4Locked(state)) {
+    return { ok: false, error: '4차시 해석(13번)을 먼저 제출해야 해요.' };
+  }
+  if (isFinalLocked(state)) {
+    return { ok: false, error: '이미 제출한 최종 해석은 다시 제출하거나 수정할 수 없습니다.' };
+  }
+  for (const check of [validateDifferences(state), validateDecisions(state), validateFinal(state)]) {
+    if (!check.valid) {
+      return { ok: false, error: check.reason };
+    }
+  }
+  const rows = buildComparisonRows(state, indicatorNames);
+  const comparisons = rows.map((row) => ({
+    item: row.id,
+    mine: row.mineText,
+    ai: row.aiText,
+    same: state.stage5.differences[row.id] === 'same',
+    decision: state.stage5.decisions[row.id].decision,
+    reason: state.stage5.decisions[row.id].reason
+  }));
+  state.finalSubmission = {
+    kind: 'final',
+    locked: true,
+    submittedAt,
+    payload: deepClone({ final: state.stage5.final, comparisons, aiResult: state.stage5.aiResult, submittedAt })
+  };
+  return { ok: true, submission: state.finalSubmission };
 }
