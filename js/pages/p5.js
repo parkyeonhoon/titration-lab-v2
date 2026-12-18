@@ -33,10 +33,7 @@ export function render({ updateNextGate }) {
 
   const options = Object.values(INDICATORS).map((ind) => ({
     value: ind.id,
-    title: ind.name,
-    sub: ind.range
-      ? `${ind.rangeLabel} (${ind.acidLabel} → ${ind.baseLabel})`
-      : '지시약 없이 pH 미터로만 관찰'
+    title: ind.name
   }));
 
   const picker = renderChoiceWithReason({

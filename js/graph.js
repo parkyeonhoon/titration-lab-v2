@@ -202,3 +202,228 @@ export function renderTitrationGraph({
 
   return wrap;
 }
+
+function buildTicks(minVal, maxVal, stepVal) {
+  const ticks = [];
+  const eps = stepVal * 1e-6;
+  for (let v = minVal; v <= maxVal + eps && ticks.length <= 52; v += stepVal) {
+    ticks.push(Number(v.toFixed(4)));
+  }
+  return ticks;
+}
+
+function drawMarkerPoint(svg, x, y, color, labelText) {
+  svg.appendChild(svgEl('circle', {
+    cx: x.toFixed(1),
+    cy: y.toFixed(1),
+    r: 7,
+    fill: '#ffffff',
+    stroke: color,
+    'stroke-width': 3
+  }));
+  svg.appendChild(svgEl('circle', {
+    cx: x.toFixed(1),
+    cy: y.toFixed(1),
+    r: 3,
+    fill: color
+  }));
+  svg.appendChild(svgEl('text', {
+    x: (x + 10).toFixed(1),
+    y: Math.max(y - 8, 28).toFixed(1),
+    fill: color,
+    class: 'svg-endpoint-tag'
+  }, labelText));
+}
+
+/**
+ * 11번/13번용 학생 맞춤 축 그래프 (점 찍기, 부피순 곡선 잇기, 클릭으로 중화점·반당량점 표시)
+ * @param {{
+ *   axes: { xLabel: string, xMin: number, xMax: number, xStep: number, yLabel: string, yMin: number, yMax: number, yStep: number },
+ *   points: Array<{ volumeMl: number, ph: number }>,
+ *   connectCurve: boolean,
+ *   eqPoint: { volumeMl: number, ph: number } | null,
+ *   halfEqPoint: { volumeMl: number, ph: number } | null,
+ *   pickMode?: 'eq' | 'halfEq' | null,
+ *   onPlotClick?: (pt: { volumeMl: number, ph: number }) => void
+ * }} options
+ * @returns {HTMLElement}
+ */
+export function renderCustomAxisGraph({
+  axes,
+  points = [],
+  connectCurve = false,
+  eqPoint = null,
+  halfEqPoint = null,
+  pickMode = null,
+  onPlotClick = null
+}) {
+  const wrap = document.createElement('div');
+  wrap.className = 'graph-wrap';
+
+  const width = 640;
+  const height = 380;
+  const pad = { top: 24, right: 28, bottom: 56, left: 64 };
+  const plotW = width - pad.left - pad.right;
+  const plotH = height - pad.top - pad.bottom;
+
+  const xSpan = axes.xMax - axes.xMin;
+  const ySpan = axes.yMax - axes.yMin;
+  const toX = (v) => pad.left + ((v - axes.xMin) / xSpan) * plotW;
+  const toY = (ph) => pad.top + ((axes.yMax - ph) / ySpan) * plotH;
+
+  const svg = svgEl('svg', {
+    viewBox: `0 0 ${width} ${height}`,
+    class: pickMode ? 'titration-svg interactive-pick' : 'titration-svg',
+    role: 'img',
+    'aria-label': `${axes.xLabel}에 따른 ${axes.yLabel} 그래프`
+  });
+
+  const clipId = `plot-clip-${Math.random().toString(36).slice(2, 8)}`;
+  const defs = svgEl('defs');
+  const clipPath = svgEl('clipPath', { id: clipId });
+  clipPath.appendChild(svgEl('rect', {
+    x: pad.left,
+    y: pad.top,
+    width: plotW,
+    height: plotH
+  }));
+  defs.appendChild(clipPath);
+  svg.appendChild(defs);
+
+  svg.appendChild(svgEl('rect', {
+    x: pad.left,
+    y: pad.top,
+    width: plotW,
+    height: plotH,
+    fill: '#ffffff',
+    stroke: pickMode ? '#2563eb' : '#cbd5e1',
+    'stroke-width': pickMode ? 2 : 1
+  }));
+
+  for (const yVal of buildTicks(axes.yMin, axes.yMax, axes.yStep)) {
+    const y = toY(yVal);
+    svg.appendChild(svgEl('line', {
+      x1: pad.left,
+      y1: y.toFixed(1),
+      x2: width - pad.right,
+      y2: y.toFixed(1),
+      stroke: '#e2e8f0',
+      'stroke-width': 1
+    }));
+    svg.appendChild(svgEl('text', {
+      x: pad.left - 10,
+      y: (y + 4).toFixed(1),
+      'text-anchor': 'end',
+      class: 'svg-tick'
+    }, String(yVal)));
+  }
+
+  for (const xVal of buildTicks(axes.xMin, axes.xMax, axes.xStep)) {
+    const x = toX(xVal);
+    svg.appendChild(svgEl('line', {
+      x1: x.toFixed(1),
+      y1: pad.top,
+      x2: x.toFixed(1),
+      y2: height - pad.bottom,
+      stroke: '#e2e8f0',
+      'stroke-width': 1
+    }));
+    svg.appendChild(svgEl('text', {
+      x: x.toFixed(1),
+      y: height - pad.bottom + 20,
+      'text-anchor': 'middle',
+      class: 'svg-tick'
+    }, String(xVal)));
+  }
+
+  svg.appendChild(svgEl('text', {
+    x: pad.left + plotW / 2,
+    y: height - 12,
+    'text-anchor': 'middle',
+    class: 'svg-axis-label'
+  }, axes.xLabel));
+
+  svg.appendChild(svgEl('text', {
+    x: 18,
+    y: pad.top + plotH / 2,
+    'text-anchor': 'middle',
+    transform: `rotate(-90 18 ${pad.top + plotH / 2})`,
+    class: 'svg-axis-label'
+  }, axes.yLabel));
+
+  const plotGroup = svgEl('g', { 'clip-path': `url(#${clipId})` });
+
+  if (connectCurve && points.length >= 2) {
+    const sorted = [...points].sort((a, b) => a.volumeMl - b.volumeMl);
+    const pointsStr = sorted.map((p) => `${toX(p.volumeMl).toFixed(1)},${toY(p.ph).toFixed(1)}`).join(' ');
+    plotGroup.appendChild(svgEl('polyline', {
+      fill: 'none',
+      stroke: '#2563eb',
+      'stroke-width': 2.5,
+      'stroke-linejoin': 'round',
+      'stroke-linecap': 'round',
+      points: pointsStr
+    }));
+  }
+
+  for (const p of points) {
+    plotGroup.appendChild(svgEl('circle', {
+      cx: toX(p.volumeMl).toFixed(1),
+      cy: toY(p.ph).toFixed(1),
+      r: 4,
+      fill: '#1d4ed8'
+    }));
+  }
+
+  if (halfEqPoint) {
+    drawMarkerPoint(
+      plotGroup,
+      toX(halfEqPoint.volumeMl),
+      toY(halfEqPoint.ph),
+      '#d97706',
+      `반당량점 (${halfEqPoint.volumeMl.toFixed(2)}, ${halfEqPoint.ph.toFixed(2)})`
+    );
+  }
+
+  if (eqPoint) {
+    drawMarkerPoint(
+      plotGroup,
+      toX(eqPoint.volumeMl),
+      toY(eqPoint.ph),
+      '#dc2626',
+      `중화점 (${eqPoint.volumeMl.toFixed(2)}, ${eqPoint.ph.toFixed(2)})`
+    );
+  }
+
+  svg.appendChild(plotGroup);
+
+  if (pickMode && onPlotClick) {
+    svg.addEventListener('click', (event) => {
+      let svgX;
+      let svgY;
+      const ctm = svg.getScreenCTM();
+      if (ctm) {
+        const pt = svg.createSVGPoint();
+        pt.x = event.clientX;
+        pt.y = event.clientY;
+        const mapped = pt.matrixTransform(ctm.inverse());
+        svgX = mapped.x;
+        svgY = mapped.y;
+      } else {
+        const rect = svg.getBoundingClientRect();
+        svgX = ((event.clientX - rect.left) / rect.width) * width;
+        svgY = ((event.clientY - rect.top) / rect.height) * height;
+      }
+
+      const clampedX = Math.min(Math.max(svgX, pad.left), width - pad.right);
+      const clampedY = Math.min(Math.max(svgY, pad.top), height - pad.bottom);
+
+      const volumeMl = Math.round((axes.xMin + ((clampedX - pad.left) / plotW) * xSpan) * 100) / 100;
+      const ph = Math.round((axes.yMax - ((clampedY - pad.top) / plotH) * ySpan) * 100) / 100;
+      onPlotClick({ volumeMl, ph });
+    });
+  }
+
+  wrap.appendChild(svg);
+  return wrap;
+}

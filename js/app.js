@@ -31,6 +31,9 @@ import * as t4 from './pages/t4.js';
 import * as t5 from './pages/t5.js';
 import * as t6 from './pages/t6.js';
 
+import { canAccessStudentRoute } from './flow.js';
+import { loadState } from './state.js';
+
 const STUDENT_FLOW = [
   { hash: '#/p/0', stage: '공통', label: '0번 페이지', ai: 'none', module: p0 },
   { hash: '#/p/1', stage: '1차시', label: '1번 페이지', ai: 'question', module: p1 },
@@ -70,6 +73,10 @@ const TEACHER_ROUTES = [
 const appEl = document.getElementById('app');
 
 function navigate(hash) {
+  if (window.location.hash === hash) {
+    renderRoute();
+    return;
+  }
   window.location.hash = hash;
 }
 
@@ -281,7 +288,37 @@ function renderStudentPage(index) {
 
   const main = document.createElement('main');
   main.className = 'page-main';
-  main.appendChild(entry.module.render({ navigate, updateNextGate }));
+
+  const access = canAccessStudentRoute(loadState(), entry.hash);
+  if (!access.allowed) {
+    const blockedCard = document.createElement('section');
+    blockedCard.className = 'page-card';
+
+    const kicker = document.createElement('p');
+    kicker.className = 'page-kicker';
+    kicker.textContent = `${entry.stage} · ${entry.label}`;
+
+    const title = document.createElement('h1');
+    title.className = 'page-title';
+    title.textContent = '아직 들어갈 수 없는 단계예요';
+
+    const desc = document.createElement('p');
+    desc.className = 'page-desc';
+    desc.textContent = access.reason;
+
+    const goBtn = document.createElement('button');
+    goBtn.type = 'button';
+    goBtn.className = 'btn btn-primary';
+    goBtn.style.marginTop = '18px';
+    goBtn.textContent = '13번 제출 페이지로 이동';
+    goBtn.addEventListener('click', () => navigate(access.redirectTo || '#/p/13'));
+
+    blockedCard.append(kicker, title, desc, goBtn);
+    main.appendChild(blockedCard);
+    updateNextGate({ allowed: false, reason: access.reason });
+  } else {
+    main.appendChild(entry.module.render({ navigate, updateNextGate }));
+  }
 
   bottomNav.appendChild(bottomInner);
 

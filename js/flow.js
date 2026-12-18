@@ -1,0 +1,301 @@
+/**
+ * 페이지 이동 규칙, 4차시 입력 검증, 제출 잠금 순수 로직
+ */
+
+export function createInitialStage4() {
+  return {
+    selectedRound: null,
+    selectedRoundReason: '',
+    selectedPointSeqs: [],
+    graph: {
+      xLabel: '',
+      xMin: '',
+      xMax: '',
+      xStep: '',
+      yLabel: '',
+      yMin: '',
+      yMax: '',
+      yStep: '',
+      connectCurve: false,
+      eqPoint: null,
+      halfEqPoint: null
+    },
+    interpretation: {
+      acidStrength: null,
+      acidStrengthReason: '',
+      concentrationM: '',
+      concentrationProcess: '',
+      recommendedIndicator: null,
+      recommendedIndicatorReason: '',
+      chosenIndicatorAppropriate: null,
+      chosenIndicatorAppropriateReason: ''
+    },
+    confidence: {
+      strength: null,
+      concentration: null,
+      indicator: null
+    },
+    submitted: false,
+    submittedAt: null
+  };
+}
+
+export function createInitialState() {
+  return {
+    draft: {
+      titrantConc: null,
+      titrantReason: '',
+      indicator: null,
+      indicatorReason: ''
+    },
+    rounds: [],
+    activeRoundIndex: 0,
+    trustedRound: null,
+    trustedReason: '',
+    stage4: createInitialStage4(),
+    stage4Submission: null,
+    events: []
+  };
+}
+
+function deepClone(obj) {
+  return JSON.parse(JSON.stringify(obj));
+}
+
+export function isStage4Locked(state) {
+  return Boolean(state && state.stage4Submission && state.stage4Submission.locked);
+}
+
+/**
+ * 현재 상태에서 특정 해시 경로 접근이 가능한지 검사한다.
+ * @param {object} state
+ * @param {string} hash
+ * @returns {{ allowed: boolean, reason?: string, redirectTo?: string }}
+ */
+export function canAccessStudentRoute(state, hash) {
+  const stage5Hashes = new Set(['#/p/14', '#/p/15', '#/p/16', '#/p/17']);
+  if (stage5Hashes.has(hash) && !isStage4Locked(state)) {
+    return {
+      allowed: false,
+      reason: '4차시(13번)를 먼저 제출해야 5차시로 갈 수 있어요.',
+      redirectTo: '#/p/13'
+    };
+  }
+  return { allowed: true };
+}
+
+/**
+ * 숫자 문자열인지 검사한다. (공백만 있거나 NaN, Infinity면 유효하지 않음)
+ */
+export function parseStrictNumber(raw) {
+  const text = String(raw ?? '').trim();
+  if (!text) {
+    return { empty: true, valid: false, value: null };
+  }
+  const num = Number(text);
+  if (!Number.isFinite(num)) {
+    return { empty: false, valid: false, value: null, error: '숫자를 입력해 주세요.' };
+  }
+  return { empty: false, valid: true, value: num };
+}
+
+/**
+ * 10번에서 선택한 점들을 부피 오름차순으로 돌려준다.
+ */
+export function getSelectedPoints(state, stage4Override = null) {
+  const s4 = stage4Override || state?.stage4;
+  if (!s4 || !s4.selectedRound || !Array.isArray(state?.rounds)) {
+    return [];
+  }
+  const round = state.rounds.find((r) => r && r.round === s4.selectedRound);
+  if (!round || !Array.isArray(round.points)) {
+    return [];
+  }
+  const seqSet = new Set(Array.isArray(s4.selectedPointSeqs) ? s4.selectedPointSeqs : []);
+  return round.points
+    .filter((pt) => seqSet.has(pt.seq))
+    .slice()
+    .sort((a, b) => (a.volumeMl - b.volumeMl) || (a.seq - b.seq));
+}
+
+/**
+ * 10번 점 선택 개수 검증 (5개 이상 필요)
+ */
+export function validatePage10Selection(state) {
+  const points = getSelectedPoints(state);
+  if (points.length < 5) {
+    return {
+      valid: false,
+      count: points.length,
+      reason: '그래프를 그리려면 점을 5개 이상 골라 주세요'
+    };
+  }
+  return { valid: true, count: points.length, reason: '' };
+}
+
+/**
+ * 11번 그래프 축 설정 유효성 검사
+ */
+export function validateGraphAxes(graph) {
+  const xLabel = String(graph?.xLabel ?? '').trim();
+  const yLabel = String(graph?.yLabel ?? '').trim();
+  if (!xLabel || !yLabel) {
+    return { valid: false, error: '가로축과 세로축 이름을 모두 입력해 주세요.' };
+  }
+
+  const xMin = parseStrictNumber(graph.xMin);
+  const xMax = parseStrictNumber(graph.xMax);
+  const xStep = parseStrictNumber(graph.xStep);
+  const yMin = parseStrictNumber(graph.yMin);
+  const yMax = parseStrictNumber(graph.yMax);
+  const yStep = parseStrictNumber(graph.yStep);
+
+  if (!xMin.valid || !xMax.valid || !xStep.valid || !yMin.valid || !yMax.valid || !yStep.valid) {
+    return { valid: false, error: '최솟값, 최댓값, 눈금 간격을 모두 숫자로 입력해 주세요.' };
+  }
+  if (xMin.value >= xMax.value || yMin.value >= yMax.value) {
+    return { valid: false, error: '최댓값은 최솟값보다 커야 해요.' };
+  }
+  if (xStep.value <= 0 || yStep.value <= 0) {
+    return { valid: false, error: '눈금 간격은 0보다 큰 숫자여야 해요.' };
+  }
+  if ((xMax.value - xMin.value) / xStep.value > 50 || (yMax.value - yMin.value) / yStep.value > 50) {
+    return { valid: false, error: '눈금 개수가 너무 많아요(축당 50칸 이하로 설정해 주세요).' };
+  }
+
+  return {
+    valid: true,
+    error: '',
+    axes: {
+      xLabel,
+      xMin: xMin.value,
+      xMax: xMax.value,
+      xStep: xStep.value,
+      yLabel,
+      yMin: yMin.value,
+      yMax: yMax.value,
+      yStep: yStep.value
+    }
+  };
+}
+
+export function getSelectedRoundObj(state) {
+  const roundNum = state?.stage4?.selectedRound;
+  if (!roundNum || !Array.isArray(state?.rounds)) {
+    return null;
+  }
+  return state.rounds.find((r) => r && r.round === roundNum) || null;
+}
+
+/**
+ * 12번 해석 쓰기 필수 항목 검사
+ */
+export function validateInterpretation(state) {
+  const interp = state?.stage4?.interpretation || {};
+  if (!interp.acidStrength) {
+    return { valid: false, reason: '산의 세기(강산/약산)를 골라 주세요.' };
+  }
+  if (!String(interp.acidStrengthReason || '').trim()) {
+    return { valid: false, reason: '산의 세기를 판단한 근거를 적어 주세요.' };
+  }
+
+  const concRes = parseStrictNumber(interp.concentrationM);
+  if (!concRes.valid || concRes.value <= 0) {
+    return { valid: false, reason: '계산한 농도 값(M)을 0보다 큰 숫자로 적어 주세요.' };
+  }
+  if (!String(interp.concentrationProcess || '').trim()) {
+    return { valid: false, reason: '농도 계산 과정을 적어 주세요.' };
+  }
+
+  if (!interp.recommendedIndicator) {
+    return { valid: false, reason: '적절한 지시약을 골라 주세요.' };
+  }
+  if (!String(interp.recommendedIndicatorReason || '').trim()) {
+    return { valid: false, reason: '적절한 지시약을 고른 근거를 적어 주세요.' };
+  }
+
+  const selectedRound = getSelectedRoundObj(state);
+  const usedIndicator = selectedRound && selectedRound.indicator && selectedRound.indicator !== 'none';
+  if (usedIndicator) {
+    if (!interp.chosenIndicatorAppropriate) {
+      return { valid: false, reason: '3차시에 고른 지시약이 적절했는지 선택해 주세요.' };
+    }
+    if (!String(interp.chosenIndicatorAppropriateReason || '').trim()) {
+      return { valid: false, reason: '3차시에 고른 지시약이 적절했는지에 대한 이유를 적어 주세요.' };
+    }
+  }
+
+  return { valid: true, reason: '' };
+}
+
+/**
+ * 13번 제출 가능 여부 전체 검사
+ */
+export function validateStage4ReadyForSubmit(state) {
+  const s4 = state?.stage4;
+  if (!s4) {
+    return { valid: false, reason: '4차시 기록이 없습니다.' };
+  }
+  if (!s4.selectedRound || !String(s4.selectedRoundReason || '').trim()) {
+    return { valid: false, reason: '9번에서 해석에 사용할 회차와 이유를 먼저 작성해 주세요.' };
+  }
+
+  const pointCheck = validatePage10Selection(state);
+  if (!pointCheck.valid) {
+    return { valid: false, reason: pointCheck.reason };
+  }
+
+  const axesRes = validateGraphAxes(s4.graph);
+  if (!axesRes.valid || !s4.graph.connectCurve || !s4.graph.eqPoint || !s4.graph.halfEqPoint) {
+    return { valid: false, reason: '11번에서 그래프 축 설정, 곡선 잇기, 중화점·반당량점 표시를 마쳐 주세요.' };
+  }
+
+  const interpRes = validateInterpretation(state);
+  if (!interpRes.valid) {
+    return { valid: false, reason: `12번 해석 쓰기를 마쳐 주세요: ${interpRes.reason}` };
+  }
+
+  const conf = s4.confidence || {};
+  const validScore = (v) => Number.isInteger(v) && v >= 1 && v <= 5;
+  if (!validScore(conf.strength) || !validScore(conf.concentration) || !validScore(conf.indicator)) {
+    return { valid: false, reason: '산의 세기, 농도, 지시약 판단별 확신도(1~5)를 모두 골라 주세요.' };
+  }
+
+  return { valid: true, reason: '' };
+}
+
+/**
+ * 제출 잠금 확인 후 4차시 초안을 수정한다. 제출 후에는 변경을 차단한다.
+ */
+export function mutateStage4(state, updater) {
+  if (isStage4Locked(state)) {
+    return { ok: false, error: '이미 제출한 4차시 기록은 수정할 수 없습니다.' };
+  }
+  updater(state.stage4);
+  return { ok: true };
+}
+
+/**
+ * 13번 4차시 해석을 최종 제출하고 수정 불가 스냅샷으로 잠근다.
+ */
+export function submitStage4(state, submittedAt = new Date().toISOString()) {
+  if (isStage4Locked(state)) {
+    return { ok: false, error: '이미 제출한 4차시 기록은 다시 제출하거나 수정할 수 없습니다.' };
+  }
+
+  const check = validateStage4ReadyForSubmit(state);
+  if (!check.valid) {
+    return { ok: false, error: check.reason };
+  }
+
+  state.stage4.submitted = true;
+  state.stage4.submittedAt = submittedAt;
+  state.stage4Submission = {
+    kind: 'interpretation',
+    locked: true,
+    submittedAt,
+    payload: deepClone(state.stage4)
+  };
+
+  return { ok: true, submission: state.stage4Submission };
+}

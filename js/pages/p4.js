@@ -28,12 +28,7 @@ export function render({ updateNextGate }) {
   const picker = renderChoiceWithReason({
     options: TITRANT_CONCS.map((conc) => ({
       value: conc,
-      title: `NaOH ${conc.toFixed(3)} M`,
-      sub: conc === 0.05
-        ? '묽은 표준 용액 (변화가 천천히 나타남)'
-        : conc === 0.1
-          ? '중간 농도 표준 용액'
-          : '진한 표준 용액 (적은 부피로 중화 가능)'
+      title: `NaOH ${conc.toFixed(3)} M`
     })),
     selectedValue: state.draft.titrantConc,
     onSelect: (value) => {

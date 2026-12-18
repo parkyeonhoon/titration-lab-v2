@@ -1,23 +1,11 @@
 import { CONFIG } from './config.js';
 import { calculatePH, applyPhMeasurementError } from './chem.js';
+import {
+  createInitialState,
+  createInitialStage4
+} from './flow.js';
 
 const STORAGE_KEY = 'titration_lab_v2_practice_state';
-
-function createInitialState() {
-  return {
-    draft: {
-      titrantConc: null,
-      titrantReason: '',
-      indicator: null,
-      indicatorReason: ''
-    },
-    rounds: [],
-    activeRoundIndex: 0,
-    trustedRound: null,
-    trustedReason: '',
-    events: []
-  };
-}
 
 export function loadState() {
   try {
@@ -26,14 +14,38 @@ export function loadState() {
       return createInitialState();
     }
     const parsed = JSON.parse(raw);
+    const base = createInitialState();
+    const baseS4 = createInitialStage4();
+    const parsedS4 = parsed.stage4 || {};
+
     return {
-      ...createInitialState(),
+      ...base,
       ...parsed,
       draft: {
-        ...createInitialState().draft,
+        ...base.draft,
         ...(parsed.draft || {})
       },
       rounds: Array.isArray(parsed.rounds) ? parsed.rounds : [],
+      stage4: {
+        ...baseS4,
+        ...parsedS4,
+        selectedPointSeqs: Array.isArray(parsedS4.selectedPointSeqs)
+          ? parsedS4.selectedPointSeqs
+          : [],
+        graph: {
+          ...baseS4.graph,
+          ...(parsedS4.graph || {})
+        },
+        interpretation: {
+          ...baseS4.interpretation,
+          ...(parsedS4.interpretation || {})
+        },
+        confidence: {
+          ...baseS4.confidence,
+          ...(parsedS4.confidence || {})
+        }
+      },
+      stage4Submission: parsed.stage4Submission || null,
       events: Array.isArray(parsed.events) ? parsed.events : []
     };
   } catch {
