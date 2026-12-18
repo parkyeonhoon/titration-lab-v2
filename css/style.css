@@ -1,0 +1,422 @@
+:root {
+  --bg: #f6f8fb;
+  --surface: #ffffff;
+  --surface-muted: #f0f3f8;
+  --text: #1b2430;
+  --text-muted: #526071;
+  --border: #d7e0ea;
+  --primary: #2563eb;
+  --primary-hover: #1d4ed8;
+  --primary-soft: #eff6ff;
+  --teacher: #0f766e;
+  --teacher-hover: #115e59;
+  --teacher-soft: #f0fdfa;
+  --locked-bg: #e2e8f0;
+  --locked-text: #64748b;
+  --radius: 14px;
+  --shadow: 0 6px 24px rgba(15, 23, 42, 0.06);
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  min-height: 100%;
+  background: var(--bg);
+  color: var(--text);
+  font-family: -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Pretendard", "Noto Sans KR", sans-serif;
+  font-size: 16px;
+  line-height: 1.6;
+}
+
+button {
+  font: inherit;
+  cursor: pointer;
+}
+
+.app-shell {
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+}
+
+/* 첫 화면 */
+.home-screen {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  align-items: center;
+  padding: 40px 20px 28px;
+}
+
+.home-center {
+  width: 100%;
+  max-width: 680px;
+  margin: auto;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 20px;
+  box-shadow: var(--shadow);
+  padding: 40px 28px;
+  text-align: center;
+}
+
+.home-badge {
+  display: inline-block;
+  padding: 4px 12px;
+  border-radius: 999px;
+  background: var(--primary-soft);
+  color: var(--primary);
+  font-size: 14px;
+  font-weight: 600;
+  margin-bottom: 14px;
+}
+
+.home-title {
+  margin: 0 0 10px;
+  font-size: clamp(26px, 4vw, 34px);
+  line-height: 1.3;
+}
+
+.home-subtitle {
+  margin: 0 0 32px;
+  color: var(--text-muted);
+  font-size: 17px;
+}
+
+.home-actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 10px 20px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  font-weight: 600;
+  text-decoration: none;
+  transition: background-color 0.15s ease, border-color 0.15s ease, transform 0.1s ease;
+}
+
+.btn:hover:not(:disabled) {
+  background: var(--surface-muted);
+}
+
+.btn:active:not(:disabled) {
+  transform: translateY(1px);
+}
+
+.btn-primary {
+  background: var(--primary);
+  border-color: var(--primary);
+  color: #ffffff;
+}
+
+.btn-primary:hover:not(:disabled) {
+  background: var(--primary-hover);
+  border-color: var(--primary-hover);
+}
+
+.btn-teacher {
+  background: var(--teacher);
+  border-color: var(--teacher);
+  color: #ffffff;
+}
+
+.btn-teacher:hover:not(:disabled) {
+  background: var(--teacher-hover);
+  border-color: var(--teacher-hover);
+}
+
+.btn-role {
+  min-height: 72px;
+  font-size: 19px;
+  border-radius: 16px;
+}
+
+.home-footer {
+  margin-top: 24px;
+  color: var(--text-muted);
+  font-size: 14px;
+  text-align: center;
+}
+
+/* 공통 상단 바 */
+.top-bar {
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  padding: 14px 20px;
+  position: sticky;
+  top: 0;
+  z-index: 10;
+}
+
+.top-bar-inner {
+  max-width: 960px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.top-bar-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.progress-meta {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.stage-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 12px;
+  border-radius: 999px;
+  background: var(--primary-soft);
+  color: var(--primary);
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.stage-pill.eval {
+  background: #fef3c7;
+  color: #92400e;
+}
+
+.stage-pill.teacher {
+  background: var(--teacher-soft);
+  color: var(--teacher);
+}
+
+.page-counter {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.progress-track {
+  width: 100%;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--surface-muted);
+  overflow: hidden;
+}
+
+.progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--primary);
+  transition: width 0.2s ease;
+}
+
+.progress-fill.eval {
+  background: #d97706;
+}
+
+/* 본문 카드 */
+.page-main {
+  flex: 1;
+  width: 100%;
+  max-width: 960px;
+  margin: 0 auto;
+  padding: 24px 20px 104px;
+}
+
+.page-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+  padding: 28px 24px;
+}
+
+.page-kicker {
+  margin: 0 0 6px;
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--primary);
+}
+
+.page-kicker.teacher {
+  color: var(--teacher);
+}
+
+.page-title {
+  margin: 0 0 10px;
+  font-size: clamp(22px, 3vw, 28px);
+  line-height: 1.35;
+}
+
+.page-desc {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 17px;
+}
+
+.skeleton-box {
+  margin-top: 24px;
+  padding: 20px;
+  border: 1px dashed var(--border);
+  border-radius: 12px;
+  background: var(--surface-muted);
+  color: var(--text-muted);
+  font-size: 15px;
+}
+
+/* 학생 하단 이전/다음 바 */
+.bottom-nav {
+  position: sticky;
+  bottom: 0;
+  z-index: 9;
+  background: rgba(255, 255, 255, 0.96);
+  backdrop-filter: blur(6px);
+  border-top: 1px solid var(--border);
+  padding: 12px 20px;
+}
+
+.bottom-nav-inner {
+  max-width: 960px;
+  margin: 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-right: 136px;
+}
+
+.nav-spacer {
+  min-width: 1px;
+}
+
+/* 오른쪽 아래 AI 조교 버튼 + 안내 상자 */
+.ai-fab-wrap {
+  position: fixed;
+  right: 20px;
+  bottom: 12px;
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+}
+
+.ai-notice {
+  max-width: 300px;
+  padding: 10px 14px;
+  border-radius: 12px;
+  background: var(--text);
+  color: #ffffff;
+  font-size: 14px;
+  line-height: 1.45;
+  box-shadow: 0 8px 20px rgba(15, 23, 42, 0.18);
+}
+
+.ai-fab {
+  min-height: 44px;
+  padding: 10px 16px;
+  border-radius: 999px;
+  border: 1px solid var(--primary);
+  background: var(--primary);
+  color: #ffffff;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  box-shadow: 0 6px 18px rgba(37, 99, 235, 0.25);
+}
+
+.ai-fab:hover {
+  background: var(--primary-hover);
+}
+
+.ai-fab.locked {
+  background: var(--locked-bg);
+  border-color: #cbd5e1;
+  color: var(--locked-text);
+  box-shadow: 0 4px 12px rgba(15, 23, 42, 0.08);
+}
+
+.ai-fab.locked:hover {
+  background: #d8e0eb;
+}
+
+/* 교사 화면 내비게이션 탭 */
+.teacher-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.teacher-tab {
+  min-height: 44px;
+  padding: 8px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 15px;
+  font-weight: 600;
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
+}
+
+.teacher-tab:hover {
+  background: var(--surface-muted);
+}
+
+.teacher-tab.active {
+  background: var(--teacher);
+  border-color: var(--teacher);
+  color: #ffffff;
+}
+
+/* 반응형 (태블릿 세로 / 모바일) */
+@media (max-width: 680px) {
+  .home-actions {
+    grid-template-columns: 1fr;
+  }
+
+  .page-main {
+    padding: 18px 14px 120px;
+  }
+
+  .page-card {
+    padding: 22px 18px;
+  }
+
+  .bottom-nav {
+    padding: 10px 14px;
+  }
+
+  .bottom-nav-inner {
+    padding-right: 0;
+  }
+
+  .ai-fab-wrap {
+    right: 14px;
+    bottom: 74px;
+  }
+}
