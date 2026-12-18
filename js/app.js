@@ -413,6 +413,8 @@ function renderStudentPage(index) {
         if (token !== renderToken) {
           return;
         }
+        // 준비 중에 잠가 둔 [다음]을 풀고 그린다. 입력이 필요한 페이지는 render 안에서 다시 잠근다.
+        updateNextGate({ allowed: true, reason: '', onNext: null });
         main.replaceChildren(entry.module.render({ navigate, updateNextGate }));
       })
       .catch((err) => {
