@@ -9,5 +9,5 @@ ALLOWED_ORIGIN = "http://localhost:4173,http://127.0.0.1:4173,https://parkyeonho
 [[d1_databases]]
 binding = "DB"
 database_name = "titration_lab_v2"
-# `npx wrangler d1 create titration_lab_v2` 실행 후 나오는 database_id로 바꾼다.
-database_id = "REPLACE_WITH_DATABASE_ID"
+# titration_lab_v2 D1 데이터베이스 (2026-12-18 생성)
+database_id = "e4d15a07-1826-46f3-a7af-1ca2e8733fde"
